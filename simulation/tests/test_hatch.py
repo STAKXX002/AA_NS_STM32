@@ -1,6 +1,4 @@
-"""Hatch actuator behaviour."""
-import time
-
+"""Hatch actuator behaviour and interlocks."""
 import pytest
 
 from harness import T_HATCH
@@ -22,12 +20,14 @@ def test_close_while_opening_is_busy(sim):
   sim.expect('BUSY')
 
 
-def test_hatch_blocked_while_an_axis_is_moving(sim):
-  sim.uart('HOME 1')
-  sim.expect('A1 HOME')
-  time.sleep(0.3)
-  sim.uart('OPEN')
-  sim.expect('BUSY')
+def test_hatch_blocked_while_an_axis_is_moving(stage0):
+  stage0.uart('NEXT')
+  stage0.expect('STAGE 1 START')
+  stage0.switch_after(0.2, release=((1, 'max'), (3, 'max')))
+  stage0.uart('OPEN')
+  stage0.expect('BUSY')
+  stage0.uart('STOP')
+  stage0.expect('HATCH STOPPED')
 
 
 @pytest.mark.slow

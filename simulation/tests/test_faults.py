@@ -1,11 +1,10 @@
-"""Fault policy: while faulted only RST, OFF and STOP are accepted."""
+"""Fault policy: while faulted only RST, OFF, STOP and queries are accepted."""
 
 
-def test_min_active_latches_fault(sim):
-  sim.press((1, 'min'))
-  sim.drain(0.3)
-  sim.uart('HOME 1')
-  sim.expect('FAULT: A1 MIN ACTIVE')
+def test_switch_conflict_latches_fault(sim):
+  sim.rx = ''
+  sim.press((1, 'min'), (1, 'max'))
+  sim.expect('FAULT: A1 SWITCH CONFLICT')
 
 
 def test_on_rejected_while_faulted(faulted):
@@ -24,16 +23,18 @@ def test_stop_allowed_while_faulted(faulted):
 
 
 def test_motion_and_hatch_blocked_while_faulted(faulted):
-  faulted.uart('HOME 2')
+  faulted.uart('NEXT')
+  faulted.expect('FAULT - RST REQUIRED')
+  faulted.uart('ZERO')
   faulted.expect('FAULT - RST REQUIRED')
   faulted.uart('OPEN')
-  faulted.expect('FAULT - RST REQUIRED')
-  faulted.uart('MOVE 1 1')
   faulted.expect('FAULT - RST REQUIRED')
 
 
 def test_rst_clears_fault(faulted):
   faulted.uart('RST')
-  faulted.expect('HOME REQUIRED')
+  faulted.expect('RST')
+  faulted.expect('STAGE UNKNOWN')
+  assert 'HOME REQUIRED' not in faulted.rx
   faulted.uart('ON')
   faulted.expect('LIGHT ON')

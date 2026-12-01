@@ -39,7 +39,7 @@ def simulation_build(request):
 
 @pytest.fixture
 def sim(request):
-  """A freshly booted simulator, shut down after the test."""
+  """A freshly booted simulator with all switches released (STAGE UNKNOWN)."""
   s = Sim(request.node.name)
   try:
     s.start()
@@ -49,9 +49,9 @@ def sim(request):
 
 
 @pytest.fixture
-def homed(sim):
-  """All axes homed to Stage 0 (MAX position)."""
-  sim.home_stage0()
+def stage0(sim):
+  """All four MAX endstops pressed (STAGE 0)."""
+  sim.set_stage0()
   return sim
 
 

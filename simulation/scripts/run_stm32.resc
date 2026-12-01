@@ -15,6 +15,11 @@ emulation SetGlobalQuantum "0.001"
 # and it always has the watchdog compiled in.)
 sysbus LoadELF @build/Simulation/AA_STM.elf
 
+macro reset
+"""
+    sysbus LoadELF @build/Simulation/AA_STM.elf
+"""
+
 # Endstops are active-low: drive every MIN/MAX pin HIGH (released) on boot.
 # Pin map must match the table at the top of Core/Src/axis.c:
 #   A1 MIN PB0  MAX PC1 | A2 MIN PA7  MAX PA6 | A3 MIN PB10 MAX PA8 | A4 MIN PC9 MAX PB8

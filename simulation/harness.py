@@ -21,13 +21,11 @@ LOG_DIR = os.path.join(SIM_DIR, 'logs')
 SIM_ELF = os.path.join(ROOT, 'build', 'Simulation', 'AA_STM.elf')
 PROMPT = r'\(stm32f446\)'
 
-# Renode simulates the 1 kHz step stream roughly 10x slower than real time.
 # Renode runs the 1 kHz step stream several times slower than real time, so
-# timeouts are generous. NOTE: these were carried over from the Swapping
-# firmware and NOT re-measured for AA - tune on first run. On a slower machine:
+# timeouts are generous. On a slower machine:
 #     SIM_TIMEOUT_SCALE=2 pytest simulation
 TIMEOUT_SCALE = float(os.environ.get('SIM_TIMEOUT_SCALE', '1'))
-T_HOME, T_MOVE, T_HATCH = 60.0, 150.0, 120.0
+T_MOVE, T_HATCH = 60.0, 120.0
 
 ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Za-z0-9]')
 CTRL_RE = re.compile(r'[^\x20-\x7e\n]')  # printable ASCII + newline only
@@ -96,7 +94,8 @@ class Sim:
           raise
         time.sleep(0.1)
     self.sock.settimeout(0.2)
-    self.expect('HOME REQUIRED', timeout=boot_timeout)
+    self.expect('READY', timeout=boot_timeout)
+    self.expect('AA_BUILD:', timeout=boot_timeout)
     # The resc drives the endstop pins high BEFORE the firmware runs, but
     # Renode can lose that level when the firmware reconfigures a pin (seen
     # on PC1 = A1 MAX), which reads as a pressed switch. Re-apply the
@@ -153,6 +152,14 @@ class Sim:
     switches = switches or tuple(self.ENDSTOPS)
     for a, w in switches:
       self.renode_cmd(self._switch(a, w, False))
+
+  def switch_after(self, delay, release=(), press=()):
+    """Waits `delay` seconds, then releases and/or presses the given switches."""
+    time.sleep(delay)
+    if release:
+      self.release(*release)
+    if press:
+      self.press(*press)
 
   # ----------------------------------------------------------------- UART
   def uart(self, cmd):
@@ -232,33 +239,54 @@ class Sim:
     return self.rx
 
   # ------------------------------------------------------------- helpers
-  def home(self, axis):
-    """Full HOME sequence for one axis: wait for the axis to start driving
-    toward MAX, press MAX, release it for the backoff, wait for HOMED."""
-    self.uart(f'HOME {axis}')
-    self.expect(f'A{axis} HOME', timeout=5.0)
-    time.sleep(0.3)
-    self.press((axis, 'max'))
-    self.expect(f'A{axis} MAX HIT', timeout=T_HOME)
-    self.release((axis, 'max'))
-    self.expect(f'A{axis} HOMED', timeout=T_HOME)
+  def set_stage0(self):
+    """Releases all MIN switches, presses all four MAX switches, waits for debounce."""
+    self.release((1, 'min'), (2, 'min'), (3, 'min'), (4, 'min'))
+    self.press((1, 'max'), (2, 'max'), (3, 'max'), (4, 'max'))
+    self.drain(0.2)
 
-  def home_stage0(self):
-    """Full Stage 0 initialization: homes all axes sequentially to MAX."""
-    for a in range(1, 5):
-      self.home(a)
-    self.expect('STAGE 0 READY', timeout=10.0)
+  def run_next_phase(self, release_sw, press_sw, target_stage, delay=0.25):
+    """Triggers NEXT, waits for STAGE <n> START, toggles switches with delay,
+    waits for STAGE <n> READY, and returns the phase UART output."""
+    self.uart('NEXT')
+    self.expect(f'STAGE {target_stage} START', timeout=10.0)
+    self.switch_after(delay, release=release_sw)
+    self.switch_after(delay, press=press_sw)
+    return self.expect(f'STAGE {target_stage} READY', timeout=T_MOVE)
 
-  def stage(self, target_stage):
-    """Transitions to the specified stage."""
-    self.uart(f'STAGE {target_stage}')
-    self.expect(f'STAGE {target_stage} READY', timeout=T_MOVE)
+  def run_zero(self, release_sw=(), delay=0.25):
+    """Triggers ZERO, waits for STAGE 0 START, toggles switches with delay,
+    waits for STAGE 0 READY, and returns the phase UART output."""
+    self.uart('ZERO')
+    self.expect('STAGE 0 START', timeout=10.0)
+    if release_sw:
+      self.switch_after(delay, release=release_sw)
+    self.switch_after(delay, press=((1, 'max'), (2, 'max'), (3, 'max'), (4, 'max')))
+    return self.expect('STAGE 0 READY', timeout=T_MOVE)
 
   def fault(self):
-    """Latches a fault: hold A1's MIN pressed, then HOME 1 -> MIN ACTIVE.
-    Leaves the switch released afterwards."""
-    self.press((1, 'min'))
-    time.sleep(0.2)          # let the 5 ms ISR debounce see it
-    self.uart('HOME 1')
-    self.expect('FAULT: A1 MIN ACTIVE', timeout=10.0)
-    self.release((1, 'min'))
+    """Latches a fault via switch conflict on A1, then clears the switches."""
+    self.rx = ''
+    self.press((1, 'min'), (1, 'max'))
+    self.expect('FAULT: A1 SWITCH CONFLICT', timeout=10.0)
+    self.release((1, 'min'), (1, 'max'))
+    self.drain(0.2)
+
+  def reset(self, press=()):
+    """Performs a clean machine reset, restores physical endstop switch levels
+    (which Renode wipes on reset) before starting the CPU, waits for the boot
+    banner, and re-applies levels in case GPIO init cleared any pin."""
+    self.rx = ''
+    self.renode_cmd('pause')
+    self.renode_cmd('machine Reset')
+    self.release()
+    if press:
+      self.press(*press)
+    self.renode_cmd('sysbus.gpioPortB OnGPIO 7 true')
+    self.renode_cmd('start')
+    self.expect('READY', timeout=15.0)
+    self.expect('AA_BUILD:', timeout=15.0)
+    self.release()
+    if press:
+      self.press(*press)
+    time.sleep(0.2)
