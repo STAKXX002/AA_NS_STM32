@@ -150,7 +150,8 @@ int main(void)
   commands_init_secondary(&huart5);
   HAL_TIM_Base_Start_IT(&htim3);
 
-  printf("READY\r\nHOME REQUIRED\r\n");
+  printf("READY\r\n");
+  alignment_print_stage();
   printf("AA_BUILD: %s\r\n", AA_BUILD_HASH);
   /* USER CODE END 2 */
 
@@ -400,15 +401,23 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, A1_STEP_Pin|A1_DIR_Pin|A1_EN_Pin|A2_STEP_Pin
-                          |A3_STEP_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, A1_STEP_Pin|A1_DIR_Pin|A2_STEP_Pin|A3_STEP_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOC, A4_DIR_Pin|A4_STEP_Pin|A2_DIR_Pin|A4_EN_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, A1_EN_Pin, GPIO_PIN_SET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOC, A4_DIR_Pin|A4_STEP_Pin|A2_DIR_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOC, A4_EN_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, GRIP_IN1_Pin|GRIP_IN2_Pin|GRIP_IN3_Pin|GRIP_IN4_Pin
-                          |A3_EN_Pin|A3_DIR_Pin|A2_EN_Pin|RELAY_LIGHT_Pin, GPIO_PIN_RESET);
+                          |A3_DIR_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOB, A3_EN_Pin|A2_EN_Pin|RELAY_LIGHT_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pins : A1_MAX_Pin A4_MIN_Pin */
   GPIO_InitStruct.Pin = A1_MAX_Pin|A4_MIN_Pin;
