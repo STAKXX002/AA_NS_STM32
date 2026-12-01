@@ -26,10 +26,21 @@ void axis_enable_all(bool on);
 
 /* Start a ramped move to an absolute step position. Clears any latched stop. */
 void axis_move_to(int i, long target);
+
+/* Start synchronized ramped move for a pair:
+ * pair 0: Pair 1 (A1 index 0, A3 index 2)
+ * pair 1: Pair 2 (A2 index 1, A4 index 3) */
+void axis_move_pair(int pair, long target);
+
+/* Start synchronized ramped move for all 4 axes to target. */
+void axis_move_all(long target);
+
 /* Stop stepping immediately (target = current position). */
 void axis_halt(int i);
 /* Declare the current position to be zero. */
 void axis_set_zero(int i);
+/* Set the current position to an arbitrary step count (e.g. AXIS_TRAVEL_STEPS). */
+void axis_set_pos(int i, long pos);
 
 long axis_pos(int i);
 bool axis_done(int i);             /* pos == target */

@@ -50,8 +50,8 @@ def sim(request):
 
 @pytest.fixture
 def homed(sim):
-  """A1 homed (the other axes untouched)."""
-  sim.home(1)
+  """All axes homed to Stage 0 (MAX position)."""
+  sim.home_stage0()
   return sim
 
 

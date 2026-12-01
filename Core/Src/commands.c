@@ -69,28 +69,54 @@ static bool reject_if_faulted(void) {
     return false;
 }
 
-/* HOME / CAL share everything except the flag. Argument is an axis number
- * or ALL; ALL starts every axis at once (they are independent). */
+/* HOME initializes Stage 0 (all axes to MAX). Argument can be ALL or 1..NUM_AXES. */
 static void start_homing(int argc, char **argv, bool measure) {
     if (reject_if_faulted()) return;
     if (argc < 2) { printf("INVALID\r\n"); return; }
 
     int lo, hi;
-    if (strcmp(argv[1], "ALL") == 0) { lo = 0; hi = NUM_AXES - 1; }
-    else {
+    if (strcmp(argv[1], "ALL") == 0) {
+        lo = 0;
+        hi = NUM_AXES - 1;
+    } else {
         lo = hi = parse_axis(argv[1]);
         if (lo < 0) { printf("INVALID\r\n"); return; }
     }
     for (int i = lo; i <= hi; i++) {
-        if (alignment_axis_busy(i)) { printf("BUSY\r\n"); return; }   /* all-or-nothing */
+        if (alignment_axis_busy(i)) { printf("BUSY\r\n"); return; }
     }
-    for (int i = lo; i <= hi; i++) {
-        alignment_home(i, measure);
-        if (system_in_fault()) return;
+    if (lo == 0 && hi == NUM_AXES - 1) {
+        alignment_home(-1, measure);
+    } else {
+        alignment_home(lo, measure);
     }
 }
 
 /* ---- individual command handlers ---- */
+
+static void cmd_stage(uint32_t now, int argc, char **argv) {
+    (void)now;
+    if (reject_if_faulted()) return;
+    if (hatch_is_busy() || alignment_any_busy()) { printf("BUSY\r\n"); return; }
+
+    if (argc == 1 || (argc == 2 && strcmp(argv[1], "NEXT") == 0)) {
+        alignment_stage_next();
+        return;
+    }
+    if (argc == 2) {
+        if (strcmp(argv[1], "0") == 0) {
+            alignment_stage_goto(0);
+        } else if (strcmp(argv[1], "1") == 0) {
+            alignment_stage_goto(1);
+        } else if (strcmp(argv[1], "2") == 0) {
+            alignment_stage_goto(2);
+        } else {
+            printf("INVALID\r\n");
+        }
+        return;
+    }
+    printf("INVALID\r\n");
+}
 
 static void cmd_home(uint32_t now, int argc, char **argv) { (void)now; start_homing(argc, argv, false); }
 static void cmd_cal (uint32_t now, int argc, char **argv) { (void)now; start_homing(argc, argv, true);  }
@@ -103,10 +129,8 @@ static void cmd_move(uint32_t now, int argc, char **argv) {
         printf("INVALID\r\n");
         return;
     }
-    if (!alignment_axis_homed(i))      { printf("NO HOME\r\n"); return; }
-    if (alignment_axis_busy(i))        { printf("BUSY\r\n");    return; }
-    if (steps < 0 || steps > alignment_travel_steps(i)) { printf("RANGE\r\n"); return; }
-    alignment_move_steps(i, steps);
+    if (!alignment_axis_homed(i)) { printf("NO HOME\r\n"); return; }
+    printf("NO INTERMEDIATE STOPS\r\n");
 }
 
 static void cmd_halt(uint32_t now, int argc, char **argv) {
@@ -123,13 +147,12 @@ static void cmd_pos(uint32_t now, int argc, char **argv) {
 
 static void cmd_rst(uint32_t now, int argc, char **argv) {
     (void)now; (void)argc; (void)argv;
-    hatch_emergency_stop(); /* RST must not leave the actuator driving */
+    hatch_emergency_stop();
     alignment_reset();
     system_clear_fault();
     printf("RST\r\nHOME REQUIRED\r\n");
 }
 
-/* Hatch moves only while no axis is moving (and never while faulted). */
 static void cmd_open(uint32_t now, int argc, char **argv) {
     (void)argc; (void)argv;
     if (reject_if_faulted()) return;
@@ -146,18 +169,12 @@ static void cmd_close(uint32_t now, int argc, char **argv) {
 
 static void cmd_stop(uint32_t now, int argc, char **argv) {
     (void)now; (void)argc; (void)argv;
-    /* STOP is the user-facing normal stop: halt the hatch AND every axis.
-     * Axes are left un-homed with drivers disabled; a fresh HOME is
-     * required. It does not latch a fault. (HALT <n> stops one axis and
-     * keeps its position.) */
     alignment_emergency_stop();
     hatch_stop_cmd();
 }
 
 static void cmd_on(uint32_t now, int argc, char **argv) {
     (void)now; (void)argc; (void)argv;
-    /* Fault policy: while faulted only RST, OFF and STOP are accepted.
-     * system_fault() latches everything off - ON must not undo that. */
     if (reject_if_faulted()) return;
     light_on();
     printf("LIGHT ON\r\n");
@@ -173,6 +190,7 @@ typedef void (*CommandFn)(uint32_t now, int argc, char **argv);
 typedef struct { const char *name; CommandFn fn; } Command;
 
 static const Command commandTable[] = {
+    { "STAGE", cmd_stage },
     { "HOME",  cmd_home  },
     { "CAL",   cmd_cal   },
     { "MOVE",  cmd_move  },
@@ -206,17 +224,12 @@ void commands_init_secondary(UART_HandleTypeDef *huart) {
 void commands_update(uint32_t now) {
     if (!cmd_ready) return;
 
-    /* Snapshot under a critical section before clearing cmd_ready - once
-     * cmd_ready goes false, the RX ISR is free to start overwriting
-     * active_buffer for the next line, and without this copy that could
-     * happen mid-parse against the buffer we're still reading. */
     char local_buf[sizeof(active_buffer)];
     CRITICAL_ENTER();
     memcpy(local_buf, (const void*)active_buffer, sizeof(local_buf));
     cmd_ready = false;
     CRITICAL_EXIT();
 
-    /* Split on spaces in place: "MOVE 2 12.5" -> {"MOVE","2","12.5"} */
     char *argv[MAX_ARGS];
     int argc = 0;
     char *p = local_buf;
@@ -238,18 +251,13 @@ void commands_update(uint32_t now) {
     printf("UNKNOWN\r\n");
 }
 
-/* HAL weak-callback override - without this, a real-world framing/noise/
- * overrun error on the wire aborts HAL's UART receive state and the port
- * goes permanently silent, since nothing re-arms HAL_UART_Receive_IT().
- * Renode's virtual UART never raises these, so this only shows up on
- * real wiring - easy to miss without deliberately looking for it. */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
     if (uart_primary != NULL && huart->Instance == uart_primary->Instance) {
         __HAL_UART_CLEAR_OREFLAG(huart);
         __HAL_UART_CLEAR_NEFLAG(huart);
         __HAL_UART_CLEAR_FEFLAG(huart);
         __HAL_UART_CLEAR_PEFLAG(huart);
-        rx_idx1 = 0; /* discard whatever partial line was in progress */
+        rx_idx1 = 0;
         HAL_UART_Receive_IT(uart_primary, &rx_char1, 1);
     } else if (uart_secondary != NULL && huart->Instance == uart_secondary->Instance) {
         __HAL_UART_CLEAR_OREFLAG(huart);
@@ -261,20 +269,17 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
     }
 }
 
-/* HAL weak-callback override - this is the only file that touches the
- * UART RX line-buffers, so rx_buffer1/2 and active_buffer above can stay
- * file-scope statics instead of project-wide globals. */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     if (uart_primary != NULL && huart->Instance == uart_primary->Instance) {
         if (rx_char1 == '\r') {
-            /* ignore CR so \r\n acts as a single line terminator */
+            /* ignore CR */
         } else if (rx_char1 == '\n') {
             if (rx_idx1 > 0 && !cmd_ready) {
                 rx_buffer1[rx_idx1] = '\0';
                 memcpy((void*)active_buffer, (const void*)rx_buffer1, rx_idx1 + 1);
                 cmd_ready = true;
-                rx_idx1 = 0;
             }
+            rx_idx1 = 0;
         } else {
             if (rx_idx1 < sizeof(rx_buffer1) - 1 && !cmd_ready) {
                 rx_buffer1[rx_idx1++] = rx_char1;
@@ -289,8 +294,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
                 rx_buffer2[rx_idx2] = '\0';
                 memcpy((void*)active_buffer, (const void*)rx_buffer2, rx_idx2 + 1);
                 cmd_ready = true;
-                rx_idx2 = 0;
             }
+            rx_idx2 = 0;
         } else {
             if (rx_idx2 < sizeof(rx_buffer2) - 1 && !cmd_ready) {
                 rx_buffer2[rx_idx2++] = rx_char2;

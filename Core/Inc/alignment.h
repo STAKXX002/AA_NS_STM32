@@ -6,35 +6,48 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Active Alignment: NUM_AXES independent actuators, each with its own
- * state machine (UNHOMED -> HOMING -> READY <-> MOVING, plus an optional
- * CAL run that measures travel between the MIN and MAX endstops).
+/* Simplified Active Alignment: 3 Stages, Paired Axes, No Intermediate Stops.
  *
- * Axis numbers in this API are 0-based; the UART protocol uses 1-based
- * (A1..A4) and commands.c converts. */
+ * Pair 1: A1 (index 0) and A3 (index 2)
+ * Pair 2: A2 (index 1) and A4 (index 3)
+ *
+ * Stage 0: All axes (A1, A2, A3, A4) at MAX position.
+ * Stage 1: A1 & A3 move together to MIN position (A2 & A4 stay at MAX).
+ * Stage 2: A2 & A4 move together to MIN position (A1 & A3 stay at MIN).
+ * Return to Stage 0: All four axes return to MAX position together.
+ */
+
+typedef enum {
+    STAGE_UNHOMED = -1,
+    STAGE_0       = 0,
+    STAGE_1       = 1,
+    STAGE_2       = 2
+} MotionStage;
 
 /* Call once at startup, after MX_TIM3_Init(). */
 void alignment_init(TIM_HandleTypeDef *htim);
 
-/* Call once per main-loop iteration. Runs every axis's state machine. */
+/* Call once per main-loop iteration. Runs stage & axis state machines. */
 void alignment_update(uint32_t now);
 
-/* Commands - the caller (commands.c) checks fault/busy/homed with the
- * queries below first. */
-void alignment_home(int axis, bool measure_travel); /* measure_travel => CAL */
-void alignment_move_steps(int axis, long steps);    /* absolute, from zero   */
-void alignment_halt(int axis);                      /* stop ONE axis         */
-void alignment_reset(void);                         /* RST: stop all, zero, un-home */
-void alignment_print_status(void);                  /* POS */
+/* Stage transitions */
+bool alignment_stage_goto(int stage);
+bool alignment_stage_next(void);
+int  alignment_current_stage(void);
 
-/* Query functions - the only window into per-axis state. */
-bool alignment_axis_busy(int axis);     /* homing / cal / moving */
-bool alignment_axis_homed(int axis);    /* READY or MOVING: zero is valid */
-bool alignment_any_busy(void);
-long alignment_travel_steps(int axis);  /* usable travel from zero */
+/* Homing: axis 0..3 or -1 (ALL) initializes to Stage 0 at MAX */
+void alignment_home(int axis, bool measure_travel);
 
-/* Called by system_fault(): stop all axes and disable the drivers
- * without printing (system.c owns the FAULT message). */
+/* Halts & Resets */
+void alignment_halt(int axis);
+void alignment_reset(void);
 void alignment_emergency_stop(void);
+void alignment_print_status(void);
+
+/* Queries */
+bool alignment_axis_busy(int axis);
+bool alignment_axis_homed(int axis);
+bool alignment_any_busy(void);
+long alignment_travel_steps(int axis);
 
 #endif /* ALIGNMENT_H */

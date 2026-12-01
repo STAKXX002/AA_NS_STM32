@@ -80,7 +80,8 @@ class Sim:
     self.renode = pexpect.spawn(
         'renode --disable-gui --console --plain '
         'simulation/scripts/run_stm32.resc',
-        cwd=ROOT, encoding='utf-8', timeout=boot_timeout)
+        cwd=ROOT, encoding='utf-8', timeout=boot_timeout,
+        dimensions=(100, 1000))
     self.renode.logfile_read = self._log
     self.renode.expect(PROMPT)
 
@@ -118,6 +119,7 @@ class Sim:
           self.renode.close(force=True)
       with contextlib.suppress(Exception):
         self.renode.wait()
+      time.sleep(0.5)
     if self._log:
       with contextlib.suppress(Exception):
         self._log.close()
@@ -142,14 +144,15 @@ class Sim:
     return f'sysbus.gpioPort{port} OnGPIO {pin} {"false" if pressed else "true"}'
 
   def press(self, *switches):
-    """Presses endstops, e.g. press((1, 'min'), (2, 'max')), in ONE monitor
-    line so the pins change together with no skew gap."""
-    self.renode_cmd('; '.join(self._switch(a, w, True) for a, w in switches))
+    """Presses endstops, e.g. press((1, 'min'), (2, 'max'))."""
+    for a, w in switches:
+      self.renode_cmd(self._switch(a, w, True))
 
   def release(self, *switches):
     """Releases the given endstops (no arguments: releases all eight)."""
     switches = switches or tuple(self.ENDSTOPS)
-    self.renode_cmd('; '.join(self._switch(a, w, False) for a, w in switches))
+    for a, w in switches:
+      self.renode_cmd(self._switch(a, w, False))
 
   # ----------------------------------------------------------------- UART
   def uart(self, cmd):
@@ -231,14 +234,25 @@ class Sim:
   # ------------------------------------------------------------- helpers
   def home(self, axis):
     """Full HOME sequence for one axis: wait for the axis to start driving
-    toward MIN, press MIN, release it for the backoff, wait for HOMED."""
+    toward MAX, press MAX, release it for the backoff, wait for HOMED."""
     self.uart(f'HOME {axis}')
     self.expect(f'A{axis} HOME', timeout=5.0)
-    time.sleep(0.2)
-    self.press((axis, 'min'))
-    self.expect(f'A{axis} MIN HIT', timeout=T_HOME)
-    self.release((axis, 'min'))
+    time.sleep(0.3)
+    self.press((axis, 'max'))
+    self.expect(f'A{axis} MAX HIT', timeout=T_HOME)
+    self.release((axis, 'max'))
     self.expect(f'A{axis} HOMED', timeout=T_HOME)
+
+  def home_stage0(self):
+    """Full Stage 0 initialization: homes all axes sequentially to MAX."""
+    for a in range(1, 5):
+      self.home(a)
+    self.expect('STAGE 0 READY', timeout=10.0)
+
+  def stage(self, target_stage):
+    """Transitions to the specified stage."""
+    self.uart(f'STAGE {target_stage}')
+    self.expect(f'STAGE {target_stage} READY', timeout=T_MOVE)
 
   def fault(self):
     """Latches a fault: hold A1's MIN pressed, then HOME 1 -> MIN ACTIVE.

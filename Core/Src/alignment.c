@@ -3,32 +3,36 @@
 #include "system.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 
 typedef enum {
-    AX_UNHOMED,       /* zero not valid                                  */
-    AX_HOMING,        /* driving toward MIN                              */
-    AX_HOME_BACKOFF,  /* off the MIN switch, will set zero               */
-    AX_CAL_MAX,       /* (CAL only) driving toward MAX to measure travel */
-    AX_CAL_BACKOFF,   /* (CAL only) off the MAX switch                   */
-    AX_READY,         /* homed and stationary                            */
-    AX_MOVING         /* homed, executing MOVE                           */
+    AX_UNHOMED,
+    AX_HOMING_MAX,
+    AX_HOMING_BACKOFF,
+    AX_READY,
+    AX_MOVING
 } AxState;
 
-static AxState  st[NUM_AXES];
-static uint32_t stateStart[NUM_AXES];
-static bool     measuring[NUM_AXES];     /* this homing is part of a CAL */
-static long     travel[NUM_AXES];        /* usable travel from zero, steps */
-static long     calMaxPos[NUM_AXES];
+typedef enum {
+    ALIGN_IDLE,
+    ALIGN_HOMING,
+    ALIGN_STAGE_1_MOVING,
+    ALIGN_STAGE_2_MOVING,
+    ALIGN_RETURN_0_MOVING
+} AlignState;
+
+static MotionStage current_stage = STAGE_UNHOMED;
+static AlignState  align_state   = ALIGN_IDLE;
+static AxState     ax_state[NUM_AXES];
+static uint32_t    stateStart[NUM_AXES];
+static uint32_t    stageStart = 0;
+static long        travel[NUM_AXES];
 
 static void init_axis_state(int i) {
-    st[i] = AX_UNHOMED;
-    measuring[i] = false;
-    travel[i] = AXIS_TRAVEL_MM * STEPS_PER_MM;
+    ax_state[i] = AX_UNHOMED;
+    travel[i] = AXIS_TRAVEL_STEPS;
 }
 
-/* ---- small helpers ---- */
-
-/* steps -> "[-]W.mmm" without float printf */
 static void fmt_mm(char *out, size_t n, long steps) {
     long a = labs(steps);
     long milli = (a * 1000L + STEPS_PER_MM / 2) / STEPS_PER_MM;
@@ -43,63 +47,149 @@ static void fault_axis(int i, const char *msg) {
 
 static const char *state_name(AxState s) {
     switch (s) {
-    case AX_UNHOMED:      return "UNHOMED";
-    case AX_HOMING:       return "HOMING";
-    case AX_HOME_BACKOFF: return "HOMING";
-    case AX_CAL_MAX:      return "CAL";
-    case AX_CAL_BACKOFF:  return "CAL";
-    case AX_READY:        return "READY";
-    case AX_MOVING:       return "MOVING";
+    case AX_UNHOMED:        return "UNHOMED";
+    case AX_HOMING_MAX:     return "HOMING";
+    case AX_HOMING_BACKOFF: return "HOMING";
+    case AX_READY:          return "READY";
+    case AX_MOVING:         return "MOVING";
     }
     return "?";
 }
 
-/* ---- public API ---- */
-
 void alignment_init(TIM_HandleTypeDef *htim) {
     axis_init(htim);
+    current_stage = STAGE_UNHOMED;
+    align_state = ALIGN_IDLE;
     for (int i = 0; i < NUM_AXES; i++) init_axis_state(i);
 }
 
-void alignment_home(int i, bool measure_travel) {
-    /* A switch already pressed before we move is ambiguous (stuck switch,
-     * broken wire, or axis really sitting on it) - refuse rather than guess. */
-    if (axis_min_active(i)) { fault_axis(i, "MIN ACTIVE"); return; }
-    if (axis_max_active(i)) { fault_axis(i, "MAX ACTIVE"); return; }
+void alignment_home(int axis, bool measure_travel) {
+    (void)measure_travel;
+    int lo, hi;
+    if (axis < 0) {
+        lo = 0;
+        hi = NUM_AXES - 1;
+    } else {
+        if (axis >= NUM_AXES) return;
+        lo = hi = axis;
+    }
 
-    axis_enable(i, true);
-    axis_set_zero(i);
-    axis_move_to(i, -SEARCH_STEPS);
-    measuring[i] = measure_travel;
-    st[i] = AX_HOMING;
-    stateStart[i] = HAL_GetTick();
-    printf("A%d %s\r\n", i + 1, measure_travel ? "CAL" : "HOME");
+    /* Check switches before initiating motion */
+    for (int i = lo; i <= hi; i++) {
+        if (axis_min_active(i)) { fault_axis(i, "MIN ACTIVE"); return; }
+        if (axis_max_active(i)) { fault_axis(i, "MAX ACTIVE"); return; }
+    }
+
+    align_state = ALIGN_HOMING;
+    for (int i = lo; i <= hi; i++) {
+        axis_enable(i, true);
+        axis_set_zero(i);
+        axis_move_to(i, SEARCH_STEPS);
+        ax_state[i] = AX_HOMING_MAX;
+        stateStart[i] = HAL_GetTick();
+        printf("A%d HOME\r\n", i + 1);
+    }
 }
 
-void alignment_move_steps(int i, long steps) {
-    char b[16];
-    if (steps == axis_pos(i)) {
-        fmt_mm(b, sizeof(b), steps);
-        printf("A%d DONE %s\r\n", i + 1, b);
-        return;
+bool alignment_stage_goto(int target_stage) {
+    if (system_in_fault()) {
+        printf("FAULT - RST REQUIRED\r\n");
+        return false;
     }
-    axis_move_to(i, steps);
-    st[i] = AX_MOVING;
-    stateStart[i] = HAL_GetTick();
-    fmt_mm(b, sizeof(b), steps);
-    printf("A%d MOVE %s\r\n", i + 1, b);
+    if (alignment_any_busy()) {
+        printf("BUSY\r\n");
+        return false;
+    }
+
+    if (target_stage == 0) {
+        if (current_stage == STAGE_UNHOMED) {
+            alignment_home(-1, false);
+            return true;
+        } else if (current_stage == STAGE_0) {
+            printf("STAGE 0 READY\r\n");
+            return true;
+        } else if (current_stage == STAGE_1) {
+            /* Return to Stage 0 from Stage 1: move Pair 1 (A1, A3) back to MAX */
+            printf("STAGE 0 START\r\n");
+            ax_state[0] = AX_MOVING;
+            ax_state[2] = AX_MOVING;
+            align_state = ALIGN_RETURN_0_MOVING;
+            stageStart = HAL_GetTick();
+            axis_move_pair(0, travel[0]);
+            return true;
+        } else if (current_stage == STAGE_2) {
+            /* Return to Stage 0 from Stage 2: move all axes back to MAX */
+            printf("STAGE 0 START\r\n");
+            for (int i = 0; i < NUM_AXES; i++) ax_state[i] = AX_MOVING;
+            align_state = ALIGN_RETURN_0_MOVING;
+            stageStart = HAL_GetTick();
+            axis_move_all(AXIS_TRAVEL_STEPS);
+            return true;
+        }
+    } else if (target_stage == 1) {
+        if (current_stage == STAGE_UNHOMED) {
+            printf("NO HOME\r\n");
+            return false;
+        }
+        if (current_stage != STAGE_0) {
+            printf("INVALID STAGE\r\n");
+            return false;
+        }
+        /* Stage 1: Pair 1 (A1, A3) move together to MIN position (0) */
+        printf("STAGE 1 START\r\n");
+        ax_state[0] = AX_MOVING;
+        ax_state[2] = AX_MOVING;
+        align_state = ALIGN_STAGE_1_MOVING;
+        stageStart = HAL_GetTick();
+        axis_move_pair(0, 0);
+        return true;
+    } else if (target_stage == 2) {
+        if (current_stage == STAGE_UNHOMED) {
+            printf("NO HOME\r\n");
+            return false;
+        }
+        if (current_stage != STAGE_1) {
+            printf("INVALID STAGE\r\n");
+            return false;
+        }
+        /* Stage 2: Pair 2 (A2, A4) move together to MIN position (0) */
+        printf("STAGE 2 START\r\n");
+        ax_state[1] = AX_MOVING;
+        ax_state[3] = AX_MOVING;
+        align_state = ALIGN_STAGE_2_MOVING;
+        stageStart = HAL_GetTick();
+        axis_move_pair(1, 0);
+        return true;
+    }
+
+    printf("INVALID\r\n");
+    return false;
+}
+
+bool alignment_stage_next(void) {
+    if (current_stage == STAGE_UNHOMED) return alignment_stage_goto(0);
+    if (current_stage == STAGE_0)       return alignment_stage_goto(1);
+    if (current_stage == STAGE_1)       return alignment_stage_goto(2);
+    if (current_stage == STAGE_2)       return alignment_stage_goto(0);
+    return false;
+}
+
+int alignment_current_stage(void) {
+    return (int)current_stage;
 }
 
 void alignment_halt(int i) {
+    if (i < 0 || i >= NUM_AXES) return;
     axis_halt(i);
-    /* A halted move keeps its position (stepping stopped between steps);
-     * a halted home/cal has no valid zero. */
-    st[i] = (st[i] == AX_MOVING) ? AX_READY : AX_UNHOMED;
-    measuring[i] = false;
+    ax_state[i] = AX_UNHOMED;
+    current_stage = STAGE_UNHOMED;
+    align_state = ALIGN_IDLE;
     printf("A%d HALT\r\n", i + 1);
 }
 
 void alignment_reset(void) {
+    current_stage = STAGE_UNHOMED;
+    align_state = ALIGN_IDLE;
     axis_enable_all(true);
     for (int i = 0; i < NUM_AXES; i++) {
         axis_halt(i);
@@ -110,6 +200,8 @@ void alignment_reset(void) {
 }
 
 void alignment_emergency_stop(void) {
+    current_stage = STAGE_UNHOMED;
+    align_state = ALIGN_IDLE;
     for (int i = 0; i < NUM_AXES; i++) {
         axis_halt(i);
         init_axis_state(i);
@@ -117,13 +209,27 @@ void alignment_emergency_stop(void) {
     axis_enable_all(false);
 }
 
-bool alignment_axis_busy(int i)  { return st[i] != AX_UNHOMED && st[i] != AX_READY; }
-bool alignment_axis_homed(int i) { return st[i] == AX_READY || st[i] == AX_MOVING; }
-long alignment_travel_steps(int i) { return travel[i]; }
+bool alignment_axis_busy(int i) {
+    if (i < 0 || i >= NUM_AXES) return false;
+    return ax_state[i] != AX_UNHOMED && ax_state[i] != AX_READY;
+}
+
+bool alignment_axis_homed(int i) {
+    if (i < 0 || i >= NUM_AXES) return false;
+    return current_stage != STAGE_UNHOMED && ax_state[i] == AX_READY;
+}
 
 bool alignment_any_busy(void) {
-    for (int i = 0; i < NUM_AXES; i++) if (alignment_axis_busy(i)) return true;
+    if (align_state != ALIGN_IDLE) return true;
+    for (int i = 0; i < NUM_AXES; i++) {
+        if (alignment_axis_busy(i)) return true;
+    }
     return false;
+}
+
+long alignment_travel_steps(int i) {
+    if (i < 0 || i >= NUM_AXES) return 0;
+    return travel[i];
 }
 
 void alignment_print_status(void) {
@@ -131,120 +237,147 @@ void alignment_print_status(void) {
         char p[16], t[16];
         fmt_mm(p, sizeof(p), axis_pos(i));
         fmt_mm(t, sizeof(t), travel[i]);
-        printf("A%d %s POS %s TRAVEL %s MIN %d MAX %d\r\n", i + 1, state_name(st[i]),
+        printf("A%d %s POS %s TRAVEL %s MIN %d MAX %d\r\n", i + 1, state_name(ax_state[i]),
                p, t, axis_min_active(i) ? 1 : 0, axis_max_active(i) ? 1 : 0);
     }
-}
-
-/* ---- per-axis state machine ---- */
-
-static void update_axis(int i, uint32_t now) {
-    AxisStop stop = axis_stop_reason(i);
-    uint32_t elapsed = now - stateStart[i];
-    char b[16];
-
-    switch (st[i]) {
-
-    case AX_HOMING:
-        if (stop == STOP_MIN) {
-            axis_clear_stop(i);
-            printf("A%d MIN HIT\r\n", i + 1);
-            axis_move_to(i, axis_pos(i) + BACKOFF_STEPS);
-            st[i] = AX_HOME_BACKOFF;
-            stateStart[i] = now;
-        } else if (axis_max_active(i)) {
-            /* Heading for MIN but MAX tripped: motor direction is reversed
-             * (see dir_invert in axis.c) or the switches are swapped. The ISR
-             * only guards the switch in the direction of travel, so this is
-             * what stops a reversed axis from driving into its far end. */
-            fault_axis(i, "MAX HIT WHILE HOMING");
-        } else if (elapsed > HOME_TIMEOUT_MS) {
-            fault_axis(i, "HOME TIMEOUT");
-        } else if (axis_done(i)) {
-            fault_axis(i, "MIN NOT FOUND");   /* travelled SEARCH_MM, no switch */
-        }
-        break;
-
-    case AX_HOME_BACKOFF:
-        if (stop == STOP_MAX || axis_max_active(i)) {
-            fault_axis(i, "MAX HIT WHILE HOMING");
-        } else if (elapsed > BACKOFF_TIMEOUT_MS) {
-            fault_axis(i, "BACKOFF TIMEOUT");
-        } else if (axis_done(i)) {
-            if (axis_min_active(i)) { fault_axis(i, "MIN STUCK"); break; }
-            axis_set_zero(i);
-            axis_clear_stop(i);
-            if (measuring[i]) {
-                axis_move_to(i, SEARCH_STEPS);
-                st[i] = AX_CAL_MAX;
-                stateStart[i] = now;
-            } else {
-                st[i] = AX_READY;
-                printf("A%d HOMED\r\n", i + 1);
-            }
-        }
-        break;
-
-    case AX_CAL_MAX:
-        if (stop == STOP_MAX) {
-            axis_clear_stop(i);
-            calMaxPos[i] = axis_pos(i);
-            printf("A%d MAX HIT\r\n", i + 1);
-            axis_move_to(i, calMaxPos[i] - BACKOFF_STEPS);
-            st[i] = AX_CAL_BACKOFF;
-            stateStart[i] = now;
-        } else if (axis_min_active(i)) {
-            fault_axis(i, "MIN HIT DURING CAL");   /* MIN pressed while heading for MAX */
-        } else if (elapsed > CAL_TIMEOUT_MS) {
-            fault_axis(i, "CAL TIMEOUT");
-        } else if (axis_done(i)) {
-            fault_axis(i, "MAX NOT FOUND");
-        }
-        break;
-
-    case AX_CAL_BACKOFF:
-        if (elapsed > BACKOFF_TIMEOUT_MS) {
-            fault_axis(i, "BACKOFF TIMEOUT");
-        } else if (axis_done(i)) {
-            if (axis_max_active(i)) { fault_axis(i, "MAX STUCK"); break; }
-            travel[i] = axis_pos(i);          /* usable travel keeps BACKOFF_MM margin at MAX */
-            measuring[i] = false;
-            st[i] = AX_READY;
-            fmt_mm(b, sizeof(b), travel[i]);
-            printf("A%d CAL OK TRAVEL %s\r\n", i + 1, b);
-        }
-        break;
-
-    case AX_MOVING:
-        /* A switch during a normal move means the position is wrong (lost
-         * steps, wrong travel setting, mechanical slip) - never "success". */
-        if (stop == STOP_MIN)      { fault_axis(i, "MIN HIT"); }
-        else if (stop == STOP_MAX) { fault_axis(i, "MAX HIT"); }
-        else if (axis_min_active(i) || axis_max_active(i)) {
-            /* A move stays inside [0, travel], where both switches are
-             * released. A pressed switch (debounced) means the position is
-             * wrong or the axis is going the wrong way. */
-            fault_axis(i, "SWITCH ACTIVE");
-        }
-        else if (elapsed > MOVE_TIMEOUT_MS) { fault_axis(i, "MOVE TIMEOUT"); }
-        else if (axis_done(i)) {
-            st[i] = AX_READY;
-            fmt_mm(b, sizeof(b), axis_pos(i));
-            printf("A%d DONE %s\r\n", i + 1, b);
-        }
-        break;
-
-    case AX_UNHOMED:
-    case AX_READY:
-    default:
-        break;
+    if (current_stage == STAGE_UNHOMED) {
+        printf("STAGE UNHOMED\r\n");
+    } else {
+        printf("STAGE %d\r\n", (int)current_stage);
     }
 }
 
 void alignment_update(uint32_t now) {
     if (system_in_fault()) return;
-    for (int i = 0; i < NUM_AXES; i++) {
-        update_axis(i, now);
-        if (system_in_fault()) return;   /* a fault stops everything */
+
+    if (align_state == ALIGN_HOMING) {
+        bool all_ready = true;
+        for (int i = 0; i < NUM_AXES; i++) {
+            if (ax_state[i] == AX_HOMING_MAX) {
+                AxisStop stop = axis_stop_reason(i);
+                uint32_t elapsed = now - stateStart[i];
+                if (stop == STOP_MAX) {
+                    axis_clear_stop(i);
+                    printf("A%d MAX HIT\r\n", i + 1);
+                    axis_move_to(i, axis_pos(i) - BACKOFF_STEPS);
+                    ax_state[i] = AX_HOMING_BACKOFF;
+                    stateStart[i] = now;
+                    all_ready = false;
+                } else if (axis_min_active(i) || stop == STOP_MIN) {
+                    fault_axis(i, "MIN HIT WHILE HOMING");
+                    return;
+                } else if (elapsed > HOME_TIMEOUT_MS) {
+                    fault_axis(i, "HOME TIMEOUT");
+                    return;
+                } else if (axis_done(i) && axis_pos(i) >= SEARCH_STEPS) {
+                    fault_axis(i, "MAX NOT FOUND");
+                    return;
+                } else {
+                    all_ready = false;
+                }
+            } else if (ax_state[i] == AX_HOMING_BACKOFF) {
+                AxisStop stop = axis_stop_reason(i);
+                uint32_t elapsed = now - stateStart[i];
+                if (stop == STOP_MIN || axis_min_active(i)) {
+                    fault_axis(i, "MIN HIT WHILE HOMING");
+                    return;
+                } else if (elapsed > BACKOFF_TIMEOUT_MS) {
+                    fault_axis(i, "BACKOFF TIMEOUT");
+                    return;
+                } else if (axis_done(i)) {
+                    if (axis_max_active(i)) {
+                        fault_axis(i, "MAX STUCK");
+                        return;
+                    }
+                    axis_set_pos(i, travel[i]);
+                    axis_clear_stop(i);
+                    ax_state[i] = AX_READY;
+                    printf("A%d HOMED\r\n", i + 1);
+                } else {
+                    all_ready = false;
+                }
+            } else if (ax_state[i] != AX_READY) {
+                all_ready = false;
+            }
+        }
+        if (all_ready) {
+            align_state = ALIGN_IDLE;
+            current_stage = STAGE_0;
+            printf("STAGE 0 READY\r\n");
+        }
+        return;
+    }
+
+    if (align_state == ALIGN_STAGE_1_MOVING) {
+        int pair_axes[2] = {0, 2};
+        for (int k = 0; k < 2; k++) {
+            int i = pair_axes[k];
+            AxisStop stop = axis_stop_reason(i);
+            if (stop == STOP_MIN || stop == STOP_MAX || axis_min_active(i) || axis_max_active(i)) {
+                fault_axis(i, "SWITCH ACTIVE");
+                return;
+            }
+        }
+        if (now - stageStart > STAGE_TIMEOUT_MS) {
+            system_fault("STAGE 1 TIMEOUT");
+            return;
+        }
+        if (axis_done(0) && axis_done(2)) {
+            ax_state[0] = AX_READY;
+            ax_state[2] = AX_READY;
+            align_state = ALIGN_IDLE;
+            current_stage = STAGE_1;
+            printf("STAGE 1 READY\r\n");
+        }
+        return;
+    }
+
+    if (align_state == ALIGN_STAGE_2_MOVING) {
+        int pair_axes[2] = {1, 3};
+        for (int k = 0; k < 2; k++) {
+            int i = pair_axes[k];
+            AxisStop stop = axis_stop_reason(i);
+            if (stop == STOP_MIN || stop == STOP_MAX || axis_min_active(i) || axis_max_active(i)) {
+                fault_axis(i, "SWITCH ACTIVE");
+                return;
+            }
+        }
+        if (now - stageStart > STAGE_TIMEOUT_MS) {
+            system_fault("STAGE 2 TIMEOUT");
+            return;
+        }
+        if (axis_done(1) && axis_done(3)) {
+            ax_state[1] = AX_READY;
+            ax_state[3] = AX_READY;
+            align_state = ALIGN_IDLE;
+            current_stage = STAGE_2;
+            printf("STAGE 2 READY\r\n");
+        }
+        return;
+    }
+
+    if (align_state == ALIGN_RETURN_0_MOVING) {
+        for (int i = 0; i < NUM_AXES; i++) {
+            AxisStop stop = axis_stop_reason(i);
+            if (stop == STOP_MIN || stop == STOP_MAX || axis_min_active(i) || axis_max_active(i)) {
+                fault_axis(i, "SWITCH ACTIVE");
+                return;
+            }
+        }
+        if (now - stageStart > STAGE_TIMEOUT_MS) {
+            system_fault("STAGE 0 TIMEOUT");
+            return;
+        }
+        bool all_done = true;
+        for (int i = 0; i < NUM_AXES; i++) {
+            if (!axis_done(i)) { all_done = false; break; }
+        }
+        if (all_done) {
+            for (int i = 0; i < NUM_AXES; i++) ax_state[i] = AX_READY;
+            align_state = ALIGN_IDLE;
+            current_stage = STAGE_0;
+            printf("STAGE 0 READY\r\n");
+        }
+        return;
     }
 }

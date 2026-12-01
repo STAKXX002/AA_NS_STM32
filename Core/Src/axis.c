@@ -126,6 +126,36 @@ void axis_move_to(int i, long target) {
     CRITICAL_EXIT();
 }
 
+void axis_move_pair(int pair, long target) {
+    int a = (pair == 0) ? 0 : 1;
+    int b = (pair == 0) ? 2 : 3;
+    CRITICAL_ENTER();
+    ax[a].stop = STOP_NONE;
+    ax[a].target = target;
+    ax[a].move_start_tick = isr_ticks;
+    ax[a].acc = 0;
+    if (target != ax[a].pos) dir_write(a, target > ax[a].pos);
+
+    ax[b].stop = STOP_NONE;
+    ax[b].target = target;
+    ax[b].move_start_tick = isr_ticks;
+    ax[b].acc = 0;
+    if (target != ax[b].pos) dir_write(b, target > ax[b].pos);
+    CRITICAL_EXIT();
+}
+
+void axis_move_all(long target) {
+    CRITICAL_ENTER();
+    for (int i = 0; i < NUM_AXES; i++) {
+        ax[i].stop = STOP_NONE;
+        ax[i].target = target;
+        ax[i].move_start_tick = isr_ticks;
+        ax[i].acc = 0;
+        if (target != ax[i].pos) dir_write(i, target > ax[i].pos);
+    }
+    CRITICAL_EXIT();
+}
+
 void axis_halt(int i) {
     CRITICAL_ENTER();
     ax[i].target = ax[i].pos;
@@ -136,6 +166,14 @@ void axis_set_zero(int i) {
     CRITICAL_ENTER();
     ax[i].pos = 0;
     ax[i].target = 0;
+    ax[i].acc = 0;
+    CRITICAL_EXIT();
+}
+
+void axis_set_pos(int i, long pos) {
+    CRITICAL_ENTER();
+    ax[i].pos = pos;
+    ax[i].target = pos;
     ax[i].acc = 0;
     CRITICAL_EXIT();
 }
