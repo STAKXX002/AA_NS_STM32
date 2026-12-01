@@ -9,9 +9,6 @@
  *   A3 -> CN9  digital header D2, D4..D7   (D3 = PB3/SWO left empty)
  *   A4 -> CN10 morpho, top block (pins 1-6; PB9 left spare)
  * Within each axis: STEP, DIR, EN, MIN, MAX in connector order.
- * Spare (still free): PC0 (A5), PB9, PC2, PC3, PB1, PB2.
- * Avoid: PA2/PA3 (console), PA13/PA14 (SWD), PB3 (SWO), PC13 (button),
- * PA5 (LED), PB7 (light relay), PB12-PB15 (hatch).
  * Update this table when the PCB is redesigned - it is the only place the
  * pins are defined. Endstop polarity: see ENDSTOP_ACTIVE_LOW in aa_config.h.
  * ------------------------------------------------------------------- */
@@ -33,8 +30,7 @@ static const AxisHw hw[NUM_AXES] = {
 };
 
 typedef struct {
-    volatile long     pos;
-    volatile long     target;
+    volatile AxisDir  run_dir;
     volatile long     acc;               /* ticks since last step */
     volatile uint32_t move_start_tick;
     volatile bool     step_high;         /* STEP is high, clear on next tick */
@@ -48,16 +44,14 @@ static AxisState ax[NUM_AXES];
 static volatile uint32_t isr_ticks = 0;
 static TIM_HandleTypeDef *tim = NULL;
 
-/* ---- GPIO helpers (HAL_GPIO_* are plain register accesses - ISR-safe, and
- * the cost is negligible next to the 100 us tick; going through the HAL also
- * lets the host-side logic tests in host_tests/ substitute a fake GPIO) ---- */
+/* ---- GPIO helpers ---- */
 static inline void pin_high(GPIO_TypeDef *p, uint16_t pin) { HAL_GPIO_WritePin(p, pin, GPIO_PIN_SET); }
 static inline void pin_low (GPIO_TypeDef *p, uint16_t pin) { HAL_GPIO_WritePin(p, pin, GPIO_PIN_RESET); }
 static inline bool pin_read(GPIO_TypeDef *p, uint16_t pin) { return HAL_GPIO_ReadPin(p, pin) == GPIO_PIN_SET; }
 
-static void dir_write(int i, bool positive) {
-    if (positive ^ hw[i].dir_invert) pin_high(hw[i].dir_port, hw[i].dir_pin);
-    else                             pin_low (hw[i].dir_port, hw[i].dir_pin);
+static void dir_write(int i, bool toward_max) {
+    if (toward_max ^ hw[i].dir_invert) pin_high(hw[i].dir_port, hw[i].dir_pin);
+    else                               pin_low (hw[i].dir_port, hw[i].dir_pin);
 }
 
 /* Debounce: integrator saturating in [0, N]. State goes active when it
@@ -93,20 +87,28 @@ void axis_init(TIM_HandleTypeDef *htim) {
         g.Pin = hw[i].min_pin;  HAL_GPIO_Init(hw[i].min_port,  &g);
         g.Pin = hw[i].max_pin;  HAL_GPIO_Init(hw[i].max_port,  &g);
 
-        ax[i].pos = ax[i].target = ax[i].acc = 0;
+        ax[i].run_dir = DIR_NONE;
+        ax[i].acc = 0;
+        ax[i].move_start_tick = 0;
         ax[i].step_high = false;
         ax[i].stop = STOP_NONE;
-        ax[i].min_cnt = ax[i].max_cnt = 0;
-        ax[i].min_state = ax[i].max_state = false;
         ax[i].enabled = false;
+
+        bool minp = pin_read(hw[i].min_port, hw[i].min_pin) != ENDSTOP_ACTIVE_LOW;
+        bool maxp = pin_read(hw[i].max_port, hw[i].max_pin) != ENDSTOP_ACTIVE_LOW;
+        ax[i].min_state = minp;
+        ax[i].min_cnt   = minp ? ENDSTOP_DEBOUNCE_TICKS : 0;
+        ax[i].max_state = maxp;
+        ax[i].max_cnt   = maxp ? ENDSTOP_DEBOUNCE_TICKS : 0;
     }
     axis_enable_all(true);
 }
 
 void axis_enable(int i, bool on) {
+    if (i < 0 || i >= NUM_AXES) return;
     CRITICAL_ENTER();
     ax[i].enabled = on;
-    if (!on) ax[i].target = ax[i].pos;
+    if (!on) ax[i].run_dir = DIR_NONE;
     CRITICAL_EXIT();
     if (on) pin_low (hw[i].en_port, hw[i].en_pin);
     else    pin_high(hw[i].en_port, hw[i].en_pin);
@@ -116,87 +118,60 @@ void axis_enable_all(bool on) {
     for (int i = 0; i < NUM_AXES; i++) axis_enable(i, on);
 }
 
-void axis_move_to(int i, long target) {
-    CRITICAL_ENTER();
-    ax[i].stop = STOP_NONE;
-    ax[i].target = target;
-    ax[i].move_start_tick = isr_ticks;
-    ax[i].acc = 0;
-    if (target != ax[i].pos) dir_write(i, target > ax[i].pos);
-    CRITICAL_EXIT();
+void axis_run(int i, AxisDir dir) {
+    if (i < 0 || i >= NUM_AXES) return;
+    axis_run_mask((uint8_t)(1U << i), dir);
 }
 
-void axis_move_pair(int pair, long target) {
-    int a = (pair == 0) ? 0 : 1;
-    int b = (pair == 0) ? 2 : 3;
+void axis_run_mask(uint8_t mask, AxisDir dir) {
+    if (dir != DIR_MIN && dir != DIR_MAX) return;
     CRITICAL_ENTER();
-    ax[a].stop = STOP_NONE;
-    ax[a].target = target;
-    ax[a].move_start_tick = isr_ticks;
-    ax[a].acc = 0;
-    if (target != ax[a].pos) dir_write(a, target > ax[a].pos);
-
-    ax[b].stop = STOP_NONE;
-    ax[b].target = target;
-    ax[b].move_start_tick = isr_ticks;
-    ax[b].acc = 0;
-    if (target != ax[b].pos) dir_write(b, target > ax[b].pos);
-    CRITICAL_EXIT();
-}
-
-void axis_move_all(long target) {
-    CRITICAL_ENTER();
+    uint32_t start_tick = isr_ticks;
     for (int i = 0; i < NUM_AXES; i++) {
+        if (!(mask & (1U << i))) continue;
         ax[i].stop = STOP_NONE;
-        ax[i].target = target;
-        ax[i].move_start_tick = isr_ticks;
-        ax[i].acc = 0;
-        if (target != ax[i].pos) dir_write(i, target > ax[i].pos);
+        if ((dir == DIR_MIN && ax[i].min_state) ||
+            (dir == DIR_MAX && ax[i].max_state)) {
+            ax[i].run_dir = DIR_NONE;
+            ax[i].stop = (dir == DIR_MIN) ? STOP_MIN : STOP_MAX;
+        } else {
+            dir_write(i, dir == DIR_MAX);
+            ax[i].run_dir = dir;
+            ax[i].move_start_tick = start_tick;
+            ax[i].acc = 0;
+        }
     }
     CRITICAL_EXIT();
 }
 
 void axis_halt(int i) {
+    if (i < 0 || i >= NUM_AXES) return;
     CRITICAL_ENTER();
-    ax[i].target = ax[i].pos;
+    ax[i].run_dir = DIR_NONE;
     CRITICAL_EXIT();
 }
 
-void axis_set_zero(int i) {
+void axis_halt_all(void) {
     CRITICAL_ENTER();
-    ax[i].pos = 0;
-    ax[i].target = 0;
-    ax[i].acc = 0;
+    for (int i = 0; i < NUM_AXES; i++) {
+        ax[i].run_dir = DIR_NONE;
+    }
     CRITICAL_EXIT();
 }
 
-void axis_set_pos(int i, long pos) {
+bool axis_running(int i) {
+    if (i < 0 || i >= NUM_AXES) return false;
     CRITICAL_ENTER();
-    ax[i].pos = pos;
-    ax[i].target = pos;
-    ax[i].acc = 0;
+    bool r = (ax[i].run_dir != DIR_NONE);
     CRITICAL_EXIT();
+    return r;
 }
 
-long axis_pos(int i) {
-    CRITICAL_ENTER();
-    long p = ax[i].pos;
-    CRITICAL_EXIT();
-    return p;
-}
+bool axis_min_active(int i) { return (i >= 0 && i < NUM_AXES) ? ax[i].min_state : false; }
+bool axis_max_active(int i) { return (i >= 0 && i < NUM_AXES) ? ax[i].max_state : false; }
 
-bool axis_done(int i) {
-    CRITICAL_ENTER();
-    bool d = (ax[i].pos == ax[i].target);
-    CRITICAL_EXIT();
-    return d;
-}
-
-bool axis_min_active(int i) { return ax[i].min_state; }
-bool axis_max_active(int i) { return ax[i].max_state; }
-
-AxisStop axis_stop_reason(int i) { return ax[i].stop; }
-void     axis_clear_stop(int i)  { ax[i].stop = STOP_NONE; }
+AxisStop axis_stop_reason(int i) { return (i >= 0 && i < NUM_AXES) ? ax[i].stop : STOP_NONE; }
+void     axis_clear_stop(int i)  { if (i >= 0 && i < NUM_AXES) ax[i].stop = STOP_NONE; }
 
 void axis_force_safe_outputs(void) {
     for (int i = 0; i < NUM_AXES; i++) pin_high(hw[i].en_port, hw[i].en_pin);
@@ -210,7 +185,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     isr_ticks++;
 
     /* Finish pulses started last tick first: guarantees a full ~100 us
-     * HIGH time on STEP (shorter pulses caused intermittent missed steps). */
+     * HIGH time on STEP. */
     for (int i = 0; i < NUM_AXES; i++) {
         if (ax[i].step_high) {
             pin_low(hw[i].step_port, hw[i].step_pin);
@@ -224,16 +199,14 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         filter(&a->min_cnt, &a->min_state, pin_read(hw[i].min_port, hw[i].min_pin) != ENDSTOP_ACTIVE_LOW);
         filter(&a->max_cnt, &a->max_state, pin_read(hw[i].max_port, hw[i].max_pin) != ENDSTOP_ACTIVE_LOW);
 
-        if (!a->enabled) continue;
-        long diff = a->target - a->pos;
-        if (diff == 0) continue;
-        int dir = (diff > 0) ? 1 : -1;
+        if (!a->enabled || a->run_dir == DIR_NONE) continue;
 
-        /* Never step toward a pressed switch. Latch which one so the main
-         * loop can decide whether that was the goal (homing) or a fault. */
-        if ((dir < 0 && a->min_state) || (dir > 0 && a->max_state)) {
-            a->target = a->pos;
-            a->stop = (dir < 0) ? STOP_MIN : STOP_MAX;
+        /* Never step toward a pressed target switch; stop within one tick of
+         * the debounced target switch becoming active. */
+        if ((a->run_dir == DIR_MIN && a->min_state) ||
+            (a->run_dir == DIR_MAX && a->max_state)) {
+            a->stop = (a->run_dir == DIR_MIN) ? STOP_MIN : STOP_MAX;
+            a->run_dir = DIR_NONE;
             continue;
         }
 
@@ -249,7 +222,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         if (++a->acc >= interval) {
             a->acc = 0;
             pin_high(hw[i].step_port, hw[i].step_pin);
-            a->pos += dir;
             a->step_high = true;
         }
     }
