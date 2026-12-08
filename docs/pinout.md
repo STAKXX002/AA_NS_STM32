@@ -23,12 +23,23 @@ UART5 is enabled for bidirectional communication between the STM32 and a Raspber
 
 | Signal | STM32 Pin | STM32 Package Pin | Nucleo Header | Target Pi Pin | Raspberry Pi Function | Logic Level |
 |---|---|---|---|---|---|---|
-| **UART5_TX** | `PC12` | LQFP64 Pin 53 | CN7 pin 22 | Physical Pin 10 | `RXD` (GPIO 15) | 3.3V CMOS |
-| **UART5_RX** | `PD2`  | LQFP64 Pin 54 | CN7 pin 24 | Physical Pin 8  | `TXD` (GPIO 14) | 3.3V CMOS |
-| **GND**      | `GND`  | Core Ground       | CN7 pin 20 / CN6 | Physical Pin 6  | `GND`           | Ground Ref  |
+| **UART5_TX** | `PC12` | LQFP64 Pin 53 | CN7 pin 3 | Physical Pin 10 | `RXD` (GPIO 15) | 3.3V CMOS |
+| **UART5_RX** | `PD2`  | LQFP64 Pin 54 | CN7 pin 4 | Physical Pin 8  | `TXD` (GPIO 14) | 3.3V CMOS (internal pull-up) |
+| **GND**      | `GND`  | Core Ground       | CN7 pin 8 (or pin 20) / CN6 | Physical Pin 6 | `GND` | Ground Ref |
 
-- **Configuration**: 115200 baud, 8 data bits, no parity, 1 stop bit (8-N-1), no hardware flow control.
-- **Dual Console/Command Support**: Both `USART2` (ST-LINK USB VCP / PA2 & PA3) and `UART5` (Raspberry Pi / PC12 & PD2) receive commands concurrently. All command responses and telemetry (`printf`) are mirrored to both ports.
+## Service Port (USART3)
+
+USART3 is enabled as a local service and debug port using a 3.3 V USB-UART adapter.
+
+| Signal | STM32 Pin | STM32 Package Pin | Nucleo Header | Adapter Pin | Logic Level |
+|---|---|---|---|---|---|
+| **USART3_TX** | `PC10` | LQFP64 Pin 51 | CN7 pin 1 | `RX` | 3.3V CMOS |
+| **USART3_RX** | `PC11` | LQFP64 Pin 52 | CN7 pin 2 | `TX` | 3.3V CMOS (internal pull-up) |
+| **GND**       | `GND`  | Core Ground       | CN7 pin 8 (or pin 20) / CN6 | `GND` | Ground Ref |
+
+- **Configuration**: 115200 baud, 8 data bits, no parity, 1 stop bit (8-N-1), no hardware flow control. Use a 3.3 V USB-UART adapter only.
+- **Idle Pull-ups**: Both `PC11` (`USART3_RX`) and `PD2` (`UART5_RX`) enable internal pull-ups so an unconnected service port or powered-off Raspberry Pi cannot leave RX floating and inject spurious `UNKNOWN` replies.
+- **Three-Port Command Support**: `USART2` (ST-LINK USB VCP / `PA2` & `PA3`), `UART5` (Raspberry Pi / `PC12` & `PD2`), and `USART3` (Service Port / `PC10` & `PC11`) receive commands concurrently via the 3-port command table. All command responses and telemetry (`printf`) are mirrored to all three ports.
 
 Unchanged from the Swapping firmware: light relay PB7 (active low, CN7 pin 21), hatch H-bridge
 PB12-PB15 (CN10), console USART2 PA2/PA3, SWD PA13/PA14. The fan relay is gone.
