@@ -83,11 +83,11 @@ static void MX_USART3_UART_Init(void);
  * since that's generic C-runtime glue, not domain logic. */
 int _write(int file, char *ptr, int len) {
     (void)file;
-    if (huart2.Instance != NULL) {
-        HAL_UART_Transmit(&huart2, (uint8_t*)ptr, len, 100);
-    }
-    if (huart5.Instance != NULL) {
-        HAL_UART_Transmit(&huart5, (uint8_t*)ptr, len, 100);
+    UART_HandleTypeDef *const tx_uarts[] = { &huart2, &huart5, &huart3 };
+    for (unsigned i = 0; i < sizeof(tx_uarts) / sizeof(tx_uarts[0]); i++) {
+        if (tx_uarts[i]->Instance != NULL) {
+            HAL_UART_Transmit(tx_uarts[i], (uint8_t*)ptr, len, 100);
+        }
     }
     return len;
 }
@@ -149,8 +149,10 @@ int main(void)
 
   relay_init();      /* force light off - don't trust CubeMX's GPIO init level */
   alignment_init(&htim3); /* also configures the axis GPIO - see axis.c pin table */
-  commands_init(&huart2);
-  commands_init_secondary(&huart5);
+  commands_init();
+  commands_add_port(&huart2);
+  commands_add_port(&huart5);
+  commands_add_port(&huart3);
   HAL_TIM_Base_Start_IT(&htim3);
 
   printf("READY\r\n");

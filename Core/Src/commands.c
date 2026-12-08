@@ -8,21 +8,31 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-static UART_HandleTypeDef *uart_primary = NULL;
-static UART_HandleTypeDef *uart_secondary = NULL;
+#define RX_LINE_LEN 48
+#define MAX_ARGS    3
 
-static volatile char rx_buffer1[48];
-static uint8_t        rx_char1;
-static uint8_t        rx_idx1 = 0;
+typedef struct {
+    UART_HandleTypeDef *huart;
+    volatile char       rx_buffer[RX_LINE_LEN];
+    uint8_t             rx_char;
+    uint8_t             rx_idx;
+} CmdPort;
 
-static volatile char rx_buffer2[48];
-static uint8_t        rx_char2;
-static uint8_t        rx_idx2 = 0;
+static CmdPort       ports[MAX_CMD_PORTS];
+static unsigned      num_ports = 0;
 
-static volatile char active_buffer[48];
-static volatile bool  cmd_ready = false;
+static volatile char active_buffer[RX_LINE_LEN];
+static volatile bool cmd_ready = false;
 
-#define MAX_ARGS 3
+static CmdPort *find_port(const UART_HandleTypeDef *huart) {
+    if (huart == NULL || huart->Instance == NULL) return NULL;
+    for (unsigned i = 0; i < num_ports; i++) {
+        if (ports[i].huart != NULL && ports[i].huart->Instance == huart->Instance) {
+            return &ports[i];
+        }
+    }
+    return NULL;
+}
 
 static bool reject_if_faulted(void) {
     if (system_in_fault()) { printf("FAULT - RST REQUIRED\r\n"); return true; }
@@ -120,18 +130,24 @@ static const Command commandTable[] = {
 
 /* ---- public API ---- */
 
-void commands_init(UART_HandleTypeDef *huart) {
-    uart_primary = huart;
-    if (uart_primary != NULL) {
-        HAL_UART_Receive_IT(uart_primary, &rx_char1, 1);
-    }
+void commands_init(void) {
+    CRITICAL_ENTER();
+    memset((void *)ports, 0, sizeof(ports));
+    num_ports = 0;
+    cmd_ready = false;
+    CRITICAL_EXIT();
 }
 
-void commands_init_secondary(UART_HandleTypeDef *huart) {
-    uart_secondary = huart;
-    if (uart_secondary != NULL) {
-        HAL_UART_Receive_IT(uart_secondary, &rx_char2, 1);
-    }
+bool commands_add_port(UART_HandleTypeDef *huart) {
+    if (huart == NULL || huart->Instance == NULL) return false;
+    if (find_port(huart) != NULL) return true;
+    if (num_ports >= MAX_CMD_PORTS) return false;
+
+    CmdPort *p = &ports[num_ports++];
+    p->huart  = huart;
+    p->rx_idx = 0;
+    HAL_UART_Receive_IT(p->huart, &p->rx_char, 1);
+    return true;
 }
 
 void commands_update(uint32_t now) {
@@ -139,7 +155,7 @@ void commands_update(uint32_t now) {
 
     char local_buf[sizeof(active_buffer)];
     CRITICAL_ENTER();
-    memcpy(local_buf, (const void*)active_buffer, sizeof(local_buf));
+    memcpy(local_buf, (const void *)active_buffer, sizeof(local_buf));
     cmd_ready = false;
     CRITICAL_EXIT();
 
@@ -165,55 +181,34 @@ void commands_update(uint32_t now) {
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
-    if (uart_primary != NULL && huart->Instance == uart_primary->Instance) {
-        __HAL_UART_CLEAR_OREFLAG(huart);
-        __HAL_UART_CLEAR_NEFLAG(huart);
-        __HAL_UART_CLEAR_FEFLAG(huart);
-        __HAL_UART_CLEAR_PEFLAG(huart);
-        rx_idx1 = 0;
-        HAL_UART_Receive_IT(uart_primary, &rx_char1, 1);
-    } else if (uart_secondary != NULL && huart->Instance == uart_secondary->Instance) {
-        __HAL_UART_CLEAR_OREFLAG(huart);
-        __HAL_UART_CLEAR_NEFLAG(huart);
-        __HAL_UART_CLEAR_FEFLAG(huart);
-        __HAL_UART_CLEAR_PEFLAG(huart);
-        rx_idx2 = 0;
-        HAL_UART_Receive_IT(uart_secondary, &rx_char2, 1);
-    }
+    CmdPort *p = find_port(huart);
+    if (p == NULL) return;
+
+    __HAL_UART_CLEAR_OREFLAG(huart);
+    __HAL_UART_CLEAR_NEFLAG(huart);
+    __HAL_UART_CLEAR_FEFLAG(huart);
+    __HAL_UART_CLEAR_PEFLAG(huart);
+    p->rx_idx = 0;
+    HAL_UART_Receive_IT(p->huart, &p->rx_char, 1);
 }
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
-    if (uart_primary != NULL && huart->Instance == uart_primary->Instance) {
-        if (rx_char1 == '\r') {
-            /* ignore CR */
-        } else if (rx_char1 == '\n') {
-            if (rx_idx1 > 0 && !cmd_ready) {
-                rx_buffer1[rx_idx1] = '\0';
-                memcpy((void*)active_buffer, (const void*)rx_buffer1, rx_idx1 + 1);
-                cmd_ready = true;
-            }
-            rx_idx1 = 0;
-        } else {
-            if (rx_idx1 < sizeof(rx_buffer1) - 1 && !cmd_ready) {
-                rx_buffer1[rx_idx1++] = rx_char1;
-            }
+    CmdPort *p = find_port(huart);
+    if (p == NULL) return;
+
+    if (p->rx_char == '\r') {
+        /* ignore CR */
+    } else if (p->rx_char == '\n') {
+        if (p->rx_idx > 0 && !cmd_ready) {
+            p->rx_buffer[p->rx_idx] = '\0';
+            memcpy((void *)active_buffer, (const void *)p->rx_buffer, p->rx_idx + 1);
+            cmd_ready = true;
         }
-        HAL_UART_Receive_IT(uart_primary, &rx_char1, 1);
-    } else if (uart_secondary != NULL && huart->Instance == uart_secondary->Instance) {
-        if (rx_char2 == '\r') {
-            /* ignore CR */
-        } else if (rx_char2 == '\n') {
-            if (rx_idx2 > 0 && !cmd_ready) {
-                rx_buffer2[rx_idx2] = '\0';
-                memcpy((void*)active_buffer, (const void*)rx_buffer2, rx_idx2 + 1);
-                cmd_ready = true;
-            }
-            rx_idx2 = 0;
-        } else {
-            if (rx_idx2 < sizeof(rx_buffer2) - 1 && !cmd_ready) {
-                rx_buffer2[rx_idx2++] = rx_char2;
-            }
+        p->rx_idx = 0;
+    } else {
+        if (p->rx_idx < sizeof(p->rx_buffer) - 1 && !cmd_ready) {
+            p->rx_buffer[p->rx_idx++] = p->rx_char;
         }
-        HAL_UART_Receive_IT(uart_secondary, &rx_char2, 1);
     }
+    HAL_UART_Receive_IT(p->huart, &p->rx_char, 1);
 }

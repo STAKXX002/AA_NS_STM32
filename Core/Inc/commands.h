@@ -2,14 +2,17 @@
 #define COMMANDS_H
 
 #include "main.h"
+#include <stdbool.h>
 #include <stdint.h>
 
-/* Call once at startup, after MX_USART2_UART_Init(). Stores the UART
- * handle and arms the first receive-interrupt. */
-void commands_init(UART_HandleTypeDef *huart);
+#define MAX_CMD_PORTS 3
 
-/* Optional secondary UART port (e.g. UART5 for Raspberry Pi communication). */
-void commands_init_secondary(UART_HandleTypeDef *huart);
+/* Reset the command port table and parser state. Call once before registering ports. */
+void commands_init(void);
+
+/* Register a UART handle in the command port table and arm its 1-byte RX IT.
+ * Up to MAX_CMD_PORTS ports (e.g. USART2, UART5, USART3) may be registered. */
+bool commands_add_port(UART_HandleTypeDef *huart);
 
 /* Call once per main-loop iteration. If a full line has been received,
  * looks it up in the command table and dispatches it. */

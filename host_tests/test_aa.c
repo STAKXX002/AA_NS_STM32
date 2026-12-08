@@ -21,8 +21,10 @@ GPIO_TypeDef fakeGPIOA, fakeGPIOB, fakeGPIOC;
 static uint32_t tick_count;            /* 100 us ticks */
 static uint8_t *uart_rx_ptr;
 static uint8_t *uart5_rx_ptr;
+static uint8_t *uart3_rx_ptr;
 static UART_HandleTypeDef huart_fake  = { (void*)1 };
 static UART_HandleTypeDef huart5_fake = { (void*)5 };
+static UART_HandleTypeDef huart3_fake = { (void*)3 };
 static TIM_HandleTypeDef  htim_fake   = { (void*)2 };
 
 typedef struct { GPIO_TypeDef *p; uint16_t pin; } PinRef;
@@ -60,8 +62,9 @@ void HAL_GPIO_WritePin(GPIO_TypeDef *p, uint16_t pin, GPIO_PinState s) {
 }
 int HAL_UART_Receive_IT(UART_HandleTypeDef *h, uint8_t *buf, uint16_t n) {
     (void)n;
-    if (h == &huart5_fake) uart5_rx_ptr = buf;
-    else                   uart_rx_ptr  = buf;
+    if (h == &huart5_fake)      uart5_rx_ptr = buf;
+    else if (h == &huart3_fake) uart3_rx_ptr = buf;
+    else                        uart_rx_ptr  = buf;
     return 0;
 }
 
@@ -118,7 +121,9 @@ static bool run_until(const char *s, uint32_t max_ms) {
 }
 
 static void feed_uart(UART_HandleTypeDef *h, const char *s) {
-    uint8_t **ptr = (h == &huart5_fake) ? &uart5_rx_ptr : &uart_rx_ptr;
+    uint8_t **ptr = (h == &huart5_fake) ? &uart5_rx_ptr
+                  : (h == &huart3_fake) ? &uart3_rx_ptr
+                                        : &uart_rx_ptr;
     for (const char *c = s; *c; c++) {
         **ptr = (uint8_t)*c;
         HAL_UART_RxCpltCallback(h);
@@ -136,6 +141,13 @@ static void send_uart5(const char *line) {
     new_mark();
     feed_uart(&huart5_fake, line);
     feed_uart(&huart5_fake, "\n");
+    step_ms();
+}
+
+static void send_uart3(const char *line) {
+    new_mark();
+    feed_uart(&huart3_fake, line);
+    feed_uart(&huart3_fake, "\n");
     step_ms();
 }
 
@@ -164,8 +176,10 @@ static void boot_with_positions(long p0, long p1, long p2, long p3) {
     new_mark();
     relay_init();
     alignment_init(&htim_fake);
-    commands_init(&huart_fake);
-    commands_init_secondary(&huart5_fake);
+    commands_init();
+    CHECK(commands_add_port(&huart_fake),  "register USART2 failed");
+    CHECK(commands_add_port(&huart5_fake), "register UART5 failed");
+    CHECK(commands_add_port(&huart3_fake), "register USART3 failed");
     system_clear_fault();
 
     printf("READY\r\n");
@@ -179,8 +193,10 @@ static void reinit_keep_physics(void) {
     new_mark();
     relay_init();
     alignment_init(&htim_fake);
-    commands_init(&huart_fake);
-    commands_init_secondary(&huart5_fake);
+    commands_init();
+    CHECK(commands_add_port(&huart_fake),  "register USART2 failed");
+    CHECK(commands_add_port(&huart5_fake), "register UART5 failed");
+    CHECK(commands_add_port(&huart3_fake), "register USART3 failed");
     system_clear_fault();
 
     printf("READY\r\n");
@@ -601,26 +617,44 @@ static void t17_line_parser_both_ports(void) {
     send_uart5("STAGE");
     SEEN("STAGE 0\r\n");
 
+    /* Overlong line on port 3 (USART3 service port) */
+    new_mark();
+    feed_uart(&huart3_fake, overlong);
+    feed_uart(&huart3_fake, "\n");
+    step_ms();
+    SEEN("UNKNOWN\r\n");
+    send_uart3("STAGE");
+    SEEN("STAGE 0\r\n");
+
     /* Busy cmd_ready collision between port 1 and port 2: dropped line resets index cleanly */
     new_mark();
     feed_uart(&huart_fake, "STAGE\n");   /* sets cmd_ready = true before commands_update runs */
     feed_uart(&huart5_fake, "GARBAGE\n");/* completes while cmd_ready is still true -> dropped, idx reset */
+    feed_uart(&huart3_fake, "NOPE\n");   /* port 3 also dropped cleanly while cmd_ready is true */
     step_ms();
     SEEN("STAGE 0\r\n");
     NOT_SEEN("UNKNOWN\r\n");
     send_uart5("POS");                   /* next command on port 2 must not contain GARBAGE */
     SEEN("STAGE 0\r\n");
     SEEN("A1 MAX\r\n");
+    send_uart3("POS");                   /* next command on port 3 must not contain NOPE */
+    SEEN("STAGE 0\r\n");
+    SEEN("A4 MAX\r\n");
 
-    /* Same collision in reverse (port 2 wins, port 1 dropped cleanly) */
+    /* Same collision with port 3 winning and port 1/2 dropped cleanly */
     new_mark();
-    feed_uart(&huart5_fake, "ON\n");
+    feed_uart(&huart3_fake, "ON\n");
     feed_uart(&huart_fake, "STALE_CMD\n");
+    feed_uart(&huart5_fake, "STALE_CMD2\n");
     step_ms();
     SEEN("LIGHT ON\r\n");
     NOT_SEEN("UNKNOWN\r\n");
     send("OFF");
     SEEN("LIGHT OFF\r\n");
+
+    /* Port table capacity guard (MAX_CMD_PORTS = 3) */
+    UART_HandleTypeDef huart_extra = { (void*)6 };
+    CHECK(!commands_add_port(&huart_extra), "4th UART port should be rejected");
 }
 
 /* T18: no step pulses at boot or while idle */
