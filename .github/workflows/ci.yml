@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi \
+            cmake \
+            ninja-build
+
+      - name: Run host unit tests
+        run: ./host_tests/run.sh
+
+      - name: Configure and build Release preset
+        run: |
+          cmake --preset Release
+          cmake --build --preset Release
+          test -f build/Release/AA_STM.elf
+          test -f build/Release/AA_STM.bin
+
+      - name: Configure and build Simulation preset
+        run: |
+          cmake --preset Simulation
+          cmake --build --preset Simulation
+          test -f build/Simulation/AA_STM.elf
+          test -f build/Simulation/AA_STM.bin
