@@ -95,3 +95,55 @@ jobs:
               f.write("\n")
           PY
           cat dist/manifest.json
+
+      - name: Sign manifest.json with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
+            echo "Error: MINISIGN_SECRET_KEY GitHub Actions secret is missing or empty." >&2
+            exit 1
+          fi
+
+          KEY_FILE="$(mktemp "${RUNNER_TEMP}/minisign.XXXXXX.key")"
+          cleanup() {
+            rm -f "${KEY_FILE}"
+          }
+          trap cleanup EXIT
+
+          chmod 600 "${KEY_FILE}"
+          printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${KEY_FILE}"
+
+          if [ -n "${MINISIGN_PASSWORD}" ]; then
+            printf '%s\n' "${MINISIGN_PASSWORD}" | \
+              minisign -S -s "${KEY_FILE}" -m dist/manifest.json -x dist/manifest.json.minisig
+          else
+            printf '\n' | \
+              minisign -S -s "${KEY_FILE}" -m dist/manifest.json -x dist/manifest.json.minisig
+          fi
+
+          test -f dist/manifest.json.minisig
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              dist/firmware.bin \
+              dist/manifest.json \
+              dist/manifest.json.minisig \
+              dist/AA_STM.elf \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              dist/firmware.bin \
+              dist/manifest.json \
+              dist/manifest.json.minisig \
+              dist/AA_STM.elf \
+              --title "${TAG}" \
+              --generate-notes
+          fi
+
