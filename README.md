@@ -8,7 +8,7 @@ Four lead-screw actuators operating in a switch-driven 3-stage sequence (`P13 = 
 |------|------|
 | `Core/Src/axis.c` | TIM3 100 us ISR: step pulses, time-based ramp, **endstop sampling + immediate halt**; pin table |
 | `Core/Src/alignment.c` | switch-driven 3-stage sequence (`NEXT`, `ZERO`, `STAGE`, `POS`) and supervision |
-| `Core/Src/commands.c` | UART command parser (115200 8N1 on USART2 ST-Link VCP and UART5 serial link) |
+| `Core/Src/commands.c` | UART command parser (115200 8N1 across `USART2`, `UART5`, and `USART3` service port) |
 | `Core/Src/system.c` | global fault latch; any fault stops **all** axes and disables drivers |
 | `Core/Inc/aa_config.h` | tunables (step timing, ramp, debounce, supervision timeouts, endstop polarity) |
 | `host_tests/` | PC-side logic tests of the real firmware modules (`./host_tests/run.sh`, needs only gcc) |
@@ -33,6 +33,7 @@ Four lead-screw actuators operating in a switch-driven 3-stage sequence (`P13 = 
 | `RST` | clear a fault, stop everything, re-enable drivers, and print `RST` + current stage line |
 | `OPEN` / `CLOSE` | hatch; refused (`BUSY`) while any axis is running (`NEXT` and `ZERO` are likewise refused while the hatch is busy) |
 | `ON` / `OFF` | light relay |
+| `BUILD` | print the firmware build banner line (`AA_BUILD: <describe>`); works in all states without moving anything |
 
 Supervision faults (`STAGE_TIMEOUT_MS`, `PAIR_SKEW_TIMEOUT_MS`, `RELEASE_TIMEOUT_MS`, or `MIN` + `MAX` `SWITCH CONFLICT` on the same axis) latch a fault: every driver is disabled until `RST`.
 
