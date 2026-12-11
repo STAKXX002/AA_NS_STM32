@@ -50,3 +50,10 @@ Supervision faults (`STAGE_TIMEOUT_MS`, `PAIR_SKEW_TIMEOUT_MS`, `RELEASE_TIMEOUT
     cmake --preset Simulation && cmake --build --preset Simulation
     ./host_tests/run.sh                                           # fast logic tests, no hardware
     cd simulation && pytest                                       # Renode tests
+
+## Releases and OTA
+
+Annotated `vX.Y.Z` tags trigger GitHub Actions to build `Release`, emit `firmware.bin` + `manifest.json`, and sign the manifest with `minisign`.
+
+- OTA wiring, ROM bootloader procedure, and safety checklist: [docs/ota.md](docs/ota.md)
+- Release signing key setup and verification instructions: [release/README.md](release/README.md)
