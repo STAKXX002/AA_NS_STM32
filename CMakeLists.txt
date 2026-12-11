@@ -34,6 +34,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 # there is no way to accidentally flash a board without the watchdog.
 option(RENODE_BUILD "Simulation-only build: skip IWDG init/refresh (Renode's timing can trip it spuriously). NEVER use for a build you intend to flash." OFF)
 
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _aa_build_type_upper)
+if(RENODE_BUILD AND _aa_build_type_upper STREQUAL "RELEASE")
+    message(FATAL_ERROR "RENODE_BUILD cannot be enabled when CMAKE_BUILD_TYPE=Release: simulation builds disable IWDG and reduce timeouts, and must never produce Release firmware.")
+endif()
+
 # Core project settings
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
