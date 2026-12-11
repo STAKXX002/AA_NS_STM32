@@ -4,6 +4,16 @@
 #include "relay.h"
 #include "system.h"
 #include "critical.h"
+#ifdef __has_include
+#  if __has_include("aa_build_info.h")
+#    include "aa_build_info.h"
+#  endif
+#else
+#  include "aa_build_info.h"
+#endif
+#ifndef AA_BUILD_HASH
+#define AA_BUILD_HASH "test"
+#endif
 #include <string.h>
 #include <stdio.h>
 #include <stdbool.h>
@@ -111,6 +121,15 @@ static void cmd_off(uint32_t now, int argc, char **argv) {
     printf("LIGHT OFF\r\n");
 }
 
+static void cmd_build(uint32_t now, int argc, char **argv) {
+    (void)now; (void)argv;
+    if (argc != 1) {
+        printf("UNKNOWN\r\n");
+        return;
+    }
+    printf("AA_BUILD: %s\r\n", AA_BUILD_HASH);
+}
+
 typedef void (*CommandFn)(uint32_t now, int argc, char **argv);
 typedef struct { const char *name; CommandFn fn; } Command;
 
@@ -125,6 +144,7 @@ static const Command commandTable[] = {
     { "STOP",  cmd_stop  },
     { "ON",    cmd_on    },
     { "OFF",   cmd_off   },
+    { "BUILD", cmd_build },
 };
 #define NUM_COMMANDS (sizeof(commandTable) / sizeof(commandTable[0]))
 
