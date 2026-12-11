@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository with full history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify annotated semantic version tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: tag '$TAG' does not match vX.Y.Z" >&2
+            exit 1
+          fi
+          TAG_TYPE="$(git cat-file -t "refs/tags/${TAG}")"
+          if [ "$TAG_TYPE" != "tag" ]; then
+            echo "Error: tag '$TAG' is '$TAG_TYPE'; an annotated tag (git tag -a) is required so git describe matches exactly." >&2
+            exit 1
+          fi
+          DESCRIBE="$(git describe --always --dirty --abbrev=8)"
+          if [ "$DESCRIBE" != "$TAG" ]; then
+            echo "Error: git describe returned '$DESCRIBE', expected '$TAG'." >&2
+            exit 1
+          fi
+
+      - name: Install toolchain and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi \
+            cmake \
+            ninja-build \
+            minisign \
+            binutils
+
+      - name: Run host unit tests
+        run: ./host_tests/run.sh
+
+      - name: Build Release preset
+        run: |
+          cmake --preset Release
+          cmake --build --preset Release
+
+      - name: Verify embedded build banner and tag in ELF
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          strings build/Release/AA_STM.elf | grep -qF "AA_BUILD"
+          strings build/Release/AA_STM.elf | grep -qxF "${TAG}"
+
+      - name: Stage firmware.bin and generate manifest.json
+        run: |
+          mkdir -p dist
+          cp build/Release/AA_STM.bin dist/firmware.bin
+          cp build/Release/AA_STM.elf dist/AA_STM.elf
+
+          TAG="${GITHUB_REF_NAME}"
+          COMMIT="$(git rev-parse HEAD)"
+          SIZE_BYTES="$(stat -c %s dist/firmware.bin)"
+          SHA256="$(sha256sum dist/firmware.bin | awk '{print $1}')"
+          CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          python3 - <<'PY' "$TAG" "$COMMIT" "$SIZE_BYTES" "$SHA256" "$CREATED_AT"
+          import json
+          import sys
+
+          tag, commit, size_bytes, sha256, created_at = sys.argv[1:6]
+          manifest = {
+              "tag": tag,
+              "commit": commit,
+              "expected_banner": f"AA_BUILD: {tag}",
+              "mcu": "STM32F446RET6",
+              "preset": "Release",
+              "size_bytes": int(size_bytes),
+              "sha256": sha256,
+              "created_at": created_at,
+          }
+          with open("dist/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
+          cat dist/manifest.json
