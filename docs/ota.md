@@ -73,3 +73,28 @@ Because `USART3` (`PC10`/`PC11`) is dedicated to the Raspberry Pi link, a laptop
 - After flashing and rebooting into application firmware, the `AA_BUILD` line (from the boot banner or `BUILD` command) **must equal `AA_BUILD: <tag>` exactly** (for example, `AA_BUILD: v1.2.3`).
 - Any banner containing `-dirty` or a `-N-gHASH` suffix is **not** a release build and **must be rejected**.
 - **After updating, the OTA agent must NOT issue motion commands (`NEXT`, `ZERO`, `OPEN`, `CLOSE`).**
+
+## 6. Safety: ROM Bootloader Pin Overlap
+
+While the STM32 ROM bootloader is active, it initializes and may drive pins belonging to all bootloader peripheral interfaces it polls—not only `USART3`.
+
+The following pins in this design overlap ROM bootloader interfaces and connect to motion or power hardware:
+
+| STM32 Pin | Firmware Net | Overlapping ROM Bootloader Interface |
+|---|---|---|
+| `PA9` | `A2_STEP` | `USART1 TX` |
+| `PB13` | `GRIP_IN2` | `CAN2 TX` |
+| `PB5` | `A3_DIR` | `CAN2 RX` |
+| `PB6` | `A2_EN` | `I2C1` (`SCL`) |
+| `PB7` | `RELAY_LIGHT` | `I2C1` (`SDA`) |
+| `PB4` | `A3_EN` | `I2C3` (`SDA`) |
+
+> **Hardware warning:** Bootloader pin behaviour on these lines **has NOT been verified on hardware**. Do not run an unattended OTA flash on a powered stage before completing the bench checks below.
+
+### Bench Checklist (Before First Connected OTA Flash)
+
+1. **Motor supply off:** Keep stepper motor and hatch actuator supply power turned OFF for initial bootloader tests.
+2. **Measure pins in bootloader mode:** Hold `BOOT0` high, pulse `NRST`, and measure all stepper driver inputs (`A1..A4` `STEP`, `DIR`, `EN`), hatch H-bridge inputs (`GRIP_IN1..4`), and `RELAY_LIGHT` with a multimeter or oscilloscope across reset and during flashing (`8E1` transfers).
+3. **External pull resistors:** Install external pull resistors (`10 kΩ` class) so active-low enables (`A1_EN..A4_EN`, `RELAY_LIGHT`) pull **HIGH** (disabled) and H-bridge inputs (`GRIP_IN1..4`) pull **LOW** (off) whenever the MCU is held in reset or leaves GPIO high-Z.
+4. **Optional third Pi GPIO (motor-power interlock):** Route an optional third Raspberry Pi GPIO to cut stepper/actuator supply power (relay/enable interlock) before asserting `BOOT0`/`NRST`, and keep power disabled until after `BUILD` verification succeeds and `BOOT0` has returned `LOW`.
+
