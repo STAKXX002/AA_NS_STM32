@@ -107,3 +107,14 @@ def test_machine_reset_mid_phase_then_zero(stage0):
   stage0.run_zero()
   stage0.uart('STAGE')
   stage0.expect('STAGE 0')
+
+
+def test_build_command_returns_banner(sim):
+  """S6: BUILD over UART returns the exact AA_BUILD banner line."""
+  sim.drain(0.1)
+  banner_lines = [line for line in sim.transcript.splitlines()
+                  if line.startswith('AA_BUILD: ')]
+  assert len(banner_lines) == 1, f'expected 1 AA_BUILD banner line in {sim.transcript!r}'
+  sim.uart('BUILD')
+  sim.expect(banner_lines[0])
+
