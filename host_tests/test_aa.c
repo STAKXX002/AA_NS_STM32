@@ -675,6 +675,37 @@ static void t18_no_pulses_at_boot_or_idle(void) {
     }
 }
 
+/* T19: BUILD replies on every port, while moving and while faulted, without side effects */
+static void t19_build_command(void) {
+    /* 1. Idle in Stage 0: responds identically across all 3 UART ports, no pulses or state change */
+    boot_with_positions(SPAN_STEPS, SPAN_STEPS, SPAN_STEPS, SPAN_STEPS);
+    send("BUILD");       SEEN("AA_BUILD: test\r\n");
+    send_uart5("BUILD"); SEEN("AA_BUILD: test\r\n");
+    send_uart3("BUILD"); SEEN("AA_BUILD: test\r\n");
+    send("BUILD extra"); SEEN("UNKNOWN\r\n");
+    for (int i = 0; i < NUM_AXES; i++) CHECK(total_steps[i] == 0, "BUILD caused A%d pulse", i + 1);
+    send("STAGE");       SEEN("STAGE 0\r\n");
+
+    /* 2. While moving: replies without aborting phase */
+    send("NEXT");
+    SEEN("STAGE 1 START\r\n");
+    run_ms(500);
+    send_uart3("BUILD");
+    SEEN("AA_BUILD: test\r\n");
+    CHECK(run_until("STAGE 1 READY\r\n", 15000), "Stage 1 failed after BUILD mid-move");
+
+    /* 3. While faulted: replies without clearing fault */
+    force_min[1] = true;
+    force_max[1] = true;
+    CHECK(run_until("FAULT: A2 SWITCH CONFLICT\r\n", 100), "expected conflict fault");
+    send_uart3("BUILD");
+    SEEN("AA_BUILD: test\r\n");
+    NOT_SEEN("FAULT - RST REQUIRED");
+    CHECK(system_in_fault(), "BUILD must not clear fault");
+    send("NEXT");
+    SEEN("FAULT - RST REQUIRED\r\n");
+}
+
 int main(void) {
     FILE *m = open_memstream(&outbuf, &outlen);
     FILE *real_stdout = stdout;
@@ -699,6 +730,7 @@ int main(void) {
         {"T16_hatch_interlock_and_relay",   t16_hatch_interlock_and_relay},
         {"T17_line_parser_both_ports",      t17_line_parser_both_ports},
         {"T18_no_pulses_at_boot_or_idle",   t18_no_pulses_at_boot_or_idle},
+        {"T19_build_command",               t19_build_command},
     };
     int n = sizeof tests / sizeof tests[0], failed_tests = 0;
     for (int i = 0; i < n; i++) {
