@@ -4,6 +4,18 @@ on:
   push:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: build, verify ELF, stage firmware.bin/manifest.json as artifact, skip signing and publishing'
+        type: boolean
+        required: true
+        default: true
+      tag:
+        description: 'Lightweight label for dry-run manifest.json (ignored on tag push)'
+        type: string
+        required: false
+        default: 'dry-run'
 
 permissions:
   contents: read
@@ -24,22 +36,38 @@ jobs:
       - name: Fetch tags forcibly
         run: git fetch --force --tags
 
-      - name: Verify annotated semantic version tag
+      - name: Verify annotated tag or configure dry-run context
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Error: tag '$TAG' does not match vX.Y.Z" >&2
-            exit 1
-          fi
-          TAG_TYPE="$(git cat-file -t "refs/tags/${TAG}")"
-          if [ "$TAG_TYPE" != "tag" ]; then
-            echo "Error: tag '$TAG' is '$TAG_TYPE'; an annotated tag (git tag -a) is required so git describe matches exactly." >&2
-            exit 1
-          fi
           DESCRIBE="$(git describe --always --dirty --abbrev=8)"
-          if [ "$DESCRIBE" != "$TAG" ]; then
-            echo "Error: git describe returned '$DESCRIBE', expected '$TAG'." >&2
-            exit 1
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.dry_run }}" != "true" ]; then
+              echo "Error: workflow_dispatch only supports dry_run=true; push an annotated tag vX.Y.Z for a real release." >&2
+              exit 1
+            fi
+            LABEL="${INPUT_TAG:-dry-run}"
+            echo "RELEASE_TAG=${LABEL}" >> "${GITHUB_ENV}"
+            echo "EXPECTED_DESCRIBE=${DESCRIBE}" >> "${GITHUB_ENV}"
+            echo "IS_DRY_RUN=true" >> "${GITHUB_ENV}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Error: tag '$TAG' does not match vX.Y.Z" >&2
+              exit 1
+            fi
+            TAG_TYPE="$(git cat-file -t "refs/tags/${TAG}")"
+            if [ "$TAG_TYPE" != "tag" ]; then
+              echo "Error: tag '$TAG' is '$TAG_TYPE'; an annotated tag (git tag -a) is required so git describe matches exactly." >&2
+              exit 1
+            fi
+            if [ "$DESCRIBE" != "$TAG" ]; then
+              echo "Error: git describe returned '$DESCRIBE', expected '$TAG'." >&2
+              exit 1
+            fi
+            echo "RELEASE_TAG=${TAG}" >> "${GITHUB_ENV}"
+            echo "EXPECTED_DESCRIBE=${TAG}" >> "${GITHUB_ENV}"
+            echo "IS_DRY_RUN=false" >> "${GITHUB_ENV}"
           fi
 
       - name: Install toolchain and build dependencies
@@ -60,11 +88,10 @@ jobs:
           cmake --preset Release
           cmake --build --preset Release
 
-      - name: Verify embedded build banner and tag in ELF
+      - name: Verify embedded build banner and describe value in ELF
         run: |
-          TAG="${GITHUB_REF_NAME}"
           strings build/Release/AA_STM.elf | grep -qF "AA_BUILD"
-          strings build/Release/AA_STM.elf | grep -qxF "${TAG}"
+          strings build/Release/AA_STM.elf | grep -qF "${EXPECTED_DESCRIBE}"
 
       - name: Stage firmware.bin and generate manifest.json
         run: |
@@ -72,21 +99,20 @@ jobs:
           cp build/Release/AA_STM.bin dist/firmware.bin
           cp build/Release/AA_STM.elf dist/AA_STM.elf
 
-          TAG="${GITHUB_REF_NAME}"
           COMMIT="$(git rev-parse HEAD)"
           SIZE_BYTES="$(stat -c %s dist/firmware.bin)"
           SHA256="$(sha256sum dist/firmware.bin | awk '{print $1}')"
           CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-          python3 - <<'PY' "$TAG" "$COMMIT" "$SIZE_BYTES" "$SHA256" "$CREATED_AT"
+          python3 - <<'PY' "${RELEASE_TAG}" "${EXPECTED_DESCRIBE}" "${COMMIT}" "${SIZE_BYTES}" "${SHA256}" "${CREATED_AT}"
           import json
           import sys
 
-          tag, commit, size_bytes, sha256, created_at = sys.argv[1:6]
+          tag, expected_describe, commit, size_bytes, sha256, created_at = sys.argv[1:7]
           manifest = {
               "tag": tag,
               "commit": commit,
-              "expected_banner": f"AA_BUILD: {tag}",
+              "expected_banner": f"AA_BUILD: {expected_describe}",
               "mcu": "STM32F446RET6",
               "preset": "Release",
               "size_bytes": int(size_bytes),
@@ -99,7 +125,19 @@ jobs:
           PY
           cat dist/manifest.json
 
+      - name: Upload dry-run workflow artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run-${{ github.run_number }}
+          path: |
+            dist/firmware.bin
+            dist/manifest.json
+            dist/AA_STM.elf
+          if-no-files-found: error
+
       - name: Sign manifest.json with minisign
+        if: github.event_name == 'push'
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
@@ -129,6 +167,7 @@ jobs:
           test -f dist/manifest.json.minisig
 
       - name: Publish GitHub Release assets
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -149,4 +188,3 @@ jobs:
               --title "${TAG}" \
               --generate-notes
           fi
-
