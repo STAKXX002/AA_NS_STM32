@@ -33,3 +33,18 @@ Before flashing `firmware.bin`, verify both the manifest signature and the binar
 minisign -Vm manifest.json -p release/minisign.pub -x manifest.json.minisig
 sha256sum firmware.bin   # compare against "sha256" and "size_bytes" in manifest.json
 ```
+
+## 4. Dry-Run Workflow Verification
+
+To test the release pipeline on a branch without creating a tag, publishing a GitHub Release, or configuring signing keys, trigger [the release workflow](../.github/workflows/release.yml) manually in GitHub Actions (**Actions -> Release -> Run workflow**):
+
+- Keep **`dry_run`** checked (`true`, the default).
+- Set **`tag`** to any lightweight label (defaults to `dry-run`; used only as the `"tag"` metadata field in `manifest.json`).
+
+In dry-run mode the workflow:
+
+1. Runs `./host_tests/run.sh` and builds the `Release` preset (`AA_STM.elf` / `AA_STM.bin`).
+2. Verifies the ELF embeds `AA_BUILD` and the current `git describe --always --dirty --abbrev=8` output (and sets `expected_banner` in `manifest.json` to `AA_BUILD: <describe>`).
+3. Stages `firmware.bin`, `manifest.json`, and `AA_STM.elf` and uploads them as a regular workflow artifact (`release-dry-run-<run_number>`).
+4. **Skips** `minisign` signing and GitHub Release creation. (Triggering `workflow_dispatch` with `dry_run=false` is rejected; official signed releases require pushing an annotated `vX.Y.Z` tag.)
+
