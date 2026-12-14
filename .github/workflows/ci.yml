@@ -21,8 +21,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-arm-none-eabi \
+            binutils-arm-none-eabi \
+            libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib \
             cmake \
             ninja-build
+
+      - name: Verify arm-none-eabi toolchain and sysroot
+        run: |
+          arm-none-eabi-gcc --version | head -1
+          echo '#include <stdio.h>' | arm-none-eabi-gcc -mcpu=cortex-m4 -x c -E - > /dev/null
 
       - name: Run host unit tests
         run: ./host_tests/run.sh
