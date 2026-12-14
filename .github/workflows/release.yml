@@ -25,6 +25,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      ARM_TOOLCHAIN_VERSION: "14.2.rel1"
+      ARM_TOOLCHAIN_SHA256: "62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823"
 
     steps:
       - name: Checkout repository with full history and tags
@@ -70,22 +73,43 @@ jobs:
             echo "IS_DRY_RUN=false" >> "${GITHUB_ENV}"
           fi
 
-      - name: Install toolchain and build dependencies
+      - name: Install build and signing dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-arm-none-eabi \
-            binutils-arm-none-eabi \
-            libnewlib-arm-none-eabi \
-            libstdc++-arm-none-eabi-newlib \
             cmake \
             ninja-build \
             minisign \
             binutils
 
+      - name: Cache Arm GNU Toolchain
+        id: cache-arm-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/arm-gnu-toolchain
+          key: arm-gnu-toolchain-x86_64-${{ env.ARM_TOOLCHAIN_VERSION }}
+
+      - name: Download and install Arm GNU Toolchain
+        if: steps.cache-arm-toolchain.outputs.cache-hit != 'true'
+        run: |
+          TARBALL="arm-gnu-toolchain-${ARM_TOOLCHAIN_VERSION}-x86_64-arm-none-eabi.tar.xz"
+          BASE_URL="https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_TOOLCHAIN_VERSION}/binrel"
+          cd "${RUNNER_TEMP}"
+          curl -fsSLO "${BASE_URL}/${TARBALL}"
+          curl -fsSLO "${BASE_URL}/${TARBALL}.sha256asc"
+          sha256sum -c "${TARBALL}.sha256asc"
+          echo "${ARM_TOOLCHAIN_SHA256}  ${TARBALL}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/arm-gnu-toolchain"
+          tar -xf "${TARBALL}" --strip-components=1 -C "${RUNNER_TEMP}/arm-gnu-toolchain"
+          rm -f "${TARBALL}" "${TARBALL}.sha256asc"
+
+      - name: Add Arm GNU Toolchain to PATH
+        run: echo "${RUNNER_TEMP}/arm-gnu-toolchain/bin" >> "${GITHUB_PATH}"
+
       - name: Verify arm-none-eabi toolchain and sysroot
         run: |
           arm-none-eabi-gcc --version | head -1
+          arm-none-eabi-gcc --version | grep -qF "14.2.1"
           echo '#include <stdio.h>' | arm-none-eabi-gcc -mcpu=cortex-m4 -x c -E - > /dev/null
 
       - name: Run host unit tests
