@@ -80,7 +80,7 @@ find_package(Git QUIET)
 set(AA_BUILD_HASH "unknown")
 if(GIT_FOUND)
     execute_process(
-        COMMAND ${GIT_EXECUTABLE} describe --always --dirty --abbrev=8
+        COMMAND ${GIT_EXECUTABLE} describe --always --dirty --abbrev=8 --match "v[0-9]*.[0-9]*.[0-9]*"
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         OUTPUT_VARIABLE AA_GIT_DESCRIBE
         OUTPUT_STRIP_TRAILING_WHITESPACE

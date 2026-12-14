@@ -71,7 +71,7 @@ Because `USART3` (`PC10`/`PC11`) is dedicated to the Raspberry Pi link, a laptop
 - Only **annotated** tags `vX.Y.Z` on `main` are official releases.
 - Before flashing, verify `manifest.json` against [`release/minisign.pub`](../release/minisign.pub) with `manifest.json.minisig`, and verify `firmware.bin` matches `size_bytes` and `sha256` in `manifest.json`.
 - After flashing and rebooting into application firmware, the `AA_BUILD` line (from the boot banner or `BUILD` command) **must equal `AA_BUILD: <tag>` exactly** (for example, `AA_BUILD: v1.2.3`).
-- Any banner containing `-dirty` or a `-N-gHASH` suffix is **not** a release build and **must be rejected**.
+- `git describe` is restricted to `v[0-9]*.[0-9]*.[0-9]*` tags: if no release tag exists yet, the banner contains a bare commit hash (for example, `AA_BUILD: 130d4da8`); any banner with a bare hash, `-dirty`, or a `-N-gHASH` suffix is **not** a release build and **must be rejected**.
 - **After updating, the OTA agent must NOT issue motion commands (`NEXT`, `ZERO`, `OPEN`, `CLOSE`).**
 
 ## 6. Safety: ROM Bootloader Pin Overlap
