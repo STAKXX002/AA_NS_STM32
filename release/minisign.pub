@@ -1,0 +1,2 @@
+untrusted comment: PLACEHOLDER - NOT A REAL KEY. Replace by running: minisign -G -p release/minisign.pub -s ~/.minisign/aa-release.key
+PLACEHOLDER_REPLACE_WITH_REAL_MINISIGN_PUBLIC_KEY

@@ -34,6 +34,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 # there is no way to accidentally flash a board without the watchdog.
 option(RENODE_BUILD "Simulation-only build: skip IWDG init/refresh (Renode's timing can trip it spuriously). NEVER use for a build you intend to flash." OFF)
 
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _aa_build_type_upper)
+if(RENODE_BUILD AND _aa_build_type_upper STREQUAL "RELEASE")
+    message(FATAL_ERROR "RENODE_BUILD cannot be enabled when CMAKE_BUILD_TYPE=Release: simulation builds disable IWDG and reduce timeouts, and must never produce Release firmware.")
+endif()
+
 # Core project settings
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
@@ -75,7 +80,7 @@ find_package(Git QUIET)
 set(AA_BUILD_HASH "unknown")
 if(GIT_FOUND)
     execute_process(
-        COMMAND ${GIT_EXECUTABLE} describe --always --dirty --abbrev=8
+        COMMAND ${GIT_EXECUTABLE} describe --always --dirty --abbrev=8 --match "v[0-9]*.[0-9]*.[0-9]*"
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         OUTPUT_VARIABLE AA_GIT_DESCRIBE
         OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -106,4 +111,11 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
 
     # Add user defined libraries
+)
+
+# Emit raw flash binary (.bin) next to ELF and print section sizes
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CMAKE_PROJECT_NAME}> $<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/${CMAKE_PROJECT_NAME}.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
+    COMMENT "Generating ${CMAKE_PROJECT_NAME}.bin and reporting firmware size"
 )
