@@ -98,3 +98,5 @@ The following pins in this design overlap ROM bootloader interfaces and connect 
 3. **External pull resistors:** Install external pull resistors (`10 kΩ` class) so active-low enables (`A1_EN..A4_EN`, `RELAY_LIGHT`) pull **HIGH** (disabled) and H-bridge inputs (`GRIP_IN1..4`) pull **LOW** (off) whenever the MCU is held in reset or leaves GPIO high-Z.
 4. **Optional third Pi GPIO (motor-power interlock):** Route an optional third Raspberry Pi GPIO to cut stepper/actuator supply power (relay/enable interlock) before asserting `BOOT0`/`NRST`, and keep power disabled until after `BUILD` verification succeeds and `BOOT0` has returned `LOW`.
 
+
+_Release pipeline verified end to end with the update agent (v0.1.1)._
